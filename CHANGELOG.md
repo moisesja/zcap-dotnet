@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+Every dependency moves to its latest release, on NetCrypto 2.0.0 (#174). Proof bytes and wire forms are
+unchanged: 6.0.1 and this build verify each other's delegations and invocations.
+
+### Security
+
+- **Vulnerable transitive packages are gone.** 6.0.1 resolved `System.Formats.Cbor` 10.0.8 (through
+  DataProofsDotnet) and `Microsoft.Bcl.Cryptography` 10.0.2 (through `Microsoft.IdentityModel.Tokens`), so
+  restore reported [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)
+  (CVE-2026-128145, high) and [GHSA-vmv3-wvjp-wqpj](https://github.com/advisories/GHSA-vmv3-wvjp-wqpj)
+  (moderate), and failed where warnings are errors. They now resolve to 11.0.1 and 10.0.16.
+- **Run on .NET runtime 10.0.16 or later.** CVE-2026-128145 also covers the `System.Text.Json` in the
+  10.0.0 to 10.0.15 and 11.0.0 runtimes, which zcap uses to parse untrusted capabilities and revocation
+  requests. A package update cannot fix that. Update the host, and republish self-contained and native AOT
+  applications.
+- **A key has one did:key string.** NetDid 5.0.0 resolves only the base58btc (`z…`) form that did:key v0.9
+  lists for each key type. 6.0.1 also resolved and authorized the same key spelled in base64url, base32 or
+  base36, so a controller could pass a check that compares DID strings, such as a deny list. A chain or
+  invocation that uses another spelling is now denied, and `DidKeyResolver.ResolvePublicKeyAsync` throws
+  `CapabilityValidationException` for it. Rewrite any stored controller that uses one, and re-delegate its
+  capabilities.
+
+### Changed
+
+- `NetCrypto` 1.7.1 → 2.0.0, `DataProofsDotnet.Core`/`Rdfc`/`Legacy` 2.0.0 → 3.0.0,
+  `NetDid.Core`/`Method.Key` 4.0.0 → 5.0.0 and `NetCid` 1.6.0 → 1.7.0. zcap's own API and code are
+  unchanged, and it verifies no BBS or BLS signatures, which is what NetCrypto 1.8.0 and 1.9.x fixed. A
+  did:key that names a BLS key is still never an accepted signer. NetDid now checks its point with a native
+  library, so on a platform without one (Windows on Arm, for example) that denial logs at Warning, not
+  Debug. **An application
+  that uses these packages directly inherits their major versions**: NetCrypto 2.0.0 removes `IKeyStore`,
+  `InMemoryKeyStore` and `KeyStoreSigner`
+  ([migration table](https://github.com/OpaqAI/crypto-dotnet/blob/v2.0.0/CHANGELOG.md)), and a direct
+  reference below these versions fails restore with `NU1605`.
+- `Microsoft.Extensions.Logging.Abstractions` and `Microsoft.Data.Sqlite` 11.0.0 → 11.0.1, and
+  `Microsoft.SourceLink.GitHub` 10.0.403 → 11.0.101.
+- Tests and tooling: `Microsoft.AspNetCore.Mvc.Testing` 10.0.16 (11.x supports only `net11.0`),
+  `Microsoft.NET.Test.Sdk` 18.13.0, `xunit.runner.visualstudio` 4.0.2, `coverlet.collector` 10.1.1,
+  `FluentAssertions` 8.12.1 (with `FluentAssertionsSkill=false`, so a build does not write an AI-agent skill
+  into the repository) and `actions/upload-artifact` v7. The JavaScript interop peer `@digitalbazaar/zcap`
+  moves 9.0.1 → 9.0.3.
+
 ## [6.0.1] - 2026-11-10
 
 Native AOT, trimming and .NET 10 file-based app support (#154). Every wire form, signing payload,

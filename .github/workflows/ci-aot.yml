@@ -58,7 +58,7 @@ jobs:
       # proof/canonicalization dependencies it relies on. Newtonsoft.Json 13.0.4 (transitive through
       # dotNetRdf.Core) reports five IL2026/IL3050 pairs (IL2104/IL3053 with single-warn) from the
       # `dynamic` support in JObject/JToken/JValue.GetMetaObject and JValue.IConvertible.ToType, which
-      # the RDFC path never reaches (moisesja/dataproofs-dotnet#27); those are listed, not fatal.
+      # the RDFC path never reaches (OpaqAI/dataproofs-dotnet#27); those are listed, not fatal.
       - name: Gate IL warnings
         run: |
           echo "All IL warnings in the publish log:"

@@ -1,9 +1,12 @@
 using FluentAssertions;
+using NetCid;
 using NetCrypto;
 using NetDid.Core.Model;
 using NetDid.Method.Key;
 using ZcapLd.Core.Exceptions;
+using ZcapLd.Core.Models;
 using ZcapLd.Core.Services;
+using ZcapLd.Core.Tests.Helpers;
 using Xunit;
 
 namespace ZcapLd.Core.Tests.Integration;
@@ -204,6 +207,65 @@ public class NetDidIntegrationTests
 
         // Assert
         vm.Should().Be($"{did}#{keyPair.MultibasePublicKey}");
+    }
+
+    #endregion
+
+    #region One DID string per key (#174)
+
+    // did:key v0.9 lists every key type zcap supports under the base58btc header, "so that each public key
+    // has exactly one did:key value". Before NetDid 5.0.0 the other multibase spellings of a key resolved and
+    // were authorized, so one key could act under several DID strings and pass a check that compares them,
+    // such as a deny list.
+
+    public static TheoryData<KeyType, MultibaseEncoding> AliasSpellings()
+    {
+        var data = new TheoryData<KeyType, MultibaseEncoding>();
+        foreach (var keyType in new[] { KeyType.Ed25519, KeyType.P256 })
+            foreach (var encoding in new[] { MultibaseEncoding.Base64Url, MultibaseEncoding.Base32Lower, MultibaseEncoding.Base36Lower })
+                data.Add(keyType, encoding);
+        return data;
+    }
+
+    private static string Spell(KeyPair keyPair, MultibaseEncoding encoding) =>
+        $"did:key:{Multibase.Encode(Multibase.Decode(keyPair.MultibasePublicKey), encoding)}";
+
+    [Theory]
+    [MemberData(nameof(AliasSpellings))]
+    public async Task ResolvePublicKeyAsync_KeyInAnotherMultibase_IsRefused(KeyType keyType, MultibaseEncoding encoding)
+    {
+        var alias = Spell(_keyGen.Generate(keyType), encoding);
+
+        var act = async () => await _resolver.ResolvePublicKeyAsync(alias);
+
+        await act.Should().ThrowAsync<CapabilityValidationException>();
+    }
+
+    [Theory]
+    [MemberData(nameof(AliasSpellings))]
+    public async Task VerifyChain_DelegatedByAControllerInAnotherMultibase_IsDenied(KeyType keyType, MultibaseEncoding encoding)
+    {
+        // The same key signs both chains; only the spelling of the root controller's DID differs.
+        var keyPair = _keyGen.Generate(keyType);
+
+        (await VerifyChainDelegatedBy(keyPair, MultibaseEncoding.Base58Btc))
+            .Should().Be(VerificationOutcome.Valid, "the base58btc spelling is the key's did:key");
+        (await VerifyChainDelegatedBy(keyPair, encoding))
+            .Should().Be(VerificationOutcome.InvalidDelegation,
+                "no other spelling is a did:key, so the delegation proof names no key; a denial, not CouldNotVerify");
+    }
+
+    private async Task<VerificationOutcome> VerifyChainDelegatedBy(KeyPair keyPair, MultibaseEncoding encoding)
+    {
+        var controller = Spell(keyPair, encoding);
+        var keys = new InMemoryDidProvider(); // signs under any registered DID string; the verifier resolves for real
+        keys.RegisterKey(controller, keyPair.PrivateKey, keyPair.KeyType);
+        var capabilities = new CapabilityService(new SigningService(keys, keys));
+        var root = await capabilities.CreateRootCapabilityAsync(controller, "https://example.com/api/items");
+        var delegated = await capabilities.DelegateCapabilityAsync(
+            root, keys.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1));
+
+        return (await new VerificationService(_resolver).VerifyCapabilityChainDetailedAsync(delegated, root)).Outcome;
     }
 
     #endregion
