@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-28
+
 Every dependency moves to its latest release, on NetCrypto 2.0.0 (#174). Proof bytes and wire forms are
-unchanged: 6.0.1 and this build verify each other's delegations and invocations.
+unchanged: 6.0.1 and 7.0.0 verify each other's delegations and invocations, so nothing needs re-delegating
+unless it names a did:key outside the base58btc form (see Security).
+
+This is a major release for two reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
+and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling that 6.0.1 accepted is refused.
 
 ### Security
 

@@ -207,6 +207,12 @@ embedded parent).
 > upgrade verifiers before issuers: a 5.x verifier and a 6.0 verifier disagree on them. Single-proof
 > chains, co-signed parents themselves and golden vectors are unchanged. Envelope invocations and
 > signed revocations signed by 5.x also do not verify under 6.0 (see the CHANGELOG).
+>
+> **Breaking change (7.0.0):** the packages now require NetCrypto 2.0.0, DataProofsDotnet 3.0.0 and NetDid
+> 5.0.0, so an application that uses those directly inherits their breaking changes. A did:key is accepted
+> only in its base58btc (`z…`) form; a controller stored in another multibase must be rewritten and its
+> capabilities re-delegated. zcap's own API and proof bytes are unchanged, and other 6.x capabilities still
+> verify.
 
 ## Revocation Extensibility
 

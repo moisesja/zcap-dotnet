@@ -117,10 +117,25 @@ the release workflows' upload runs at the next release.
 
 ### Found by the review, already on `main`, not changed here
 
-1. **A proof's own `expires` is ignored.** A delegation proof signed with `expires` in the past, or with
+1. **A proof's own `expires` is ignored (#176).** A delegation proof signed with `expires` in the past, or with
    `"garbage"`, verifies as `Valid`. The capability's own `expires` is enforced.
-2. **`Jcs` can turn a lone surrogate into U+FFFD** when the same node holds an object whose member names
+2. **`Jcs` can turn a lone surrogate into U+FFFD (#177)** when the same node holds an object whose member names
    collide only under case-insensitive lookup. NetCid 1.7.0 fixed this in its own copy of the check. No
    current caller passes such a node.
-3. **Null members added to a proof after signing still verify.** DataProofs 3.0.0 refuses them only in its
+3. **Null members added to a proof after signing still verify (noted in #176).** DataProofs 3.0.0 refuses them only in its
    pipeline, which zcap does not use. They grant no authority.
+
+## 7.0.0 (2026-12-28)
+
+The owner chose 7.0.0 and asked for tickets for the issues above. This replaces "No release or version bump".
+
+- [x] `ZcapLdVersion` 7.0.0, dated changelog, README breaking-change note, `AGENTS.md` and the
+  supported-profile target.
+- [x] Preflight (`docs/NUGET-RELEASE.md`) on macOS arm64, SDK 10.0.405: clean Release build with 0 warnings,
+  990 of 990 tests, both packages packed at 7.0.0 (the adapter depends on Core 7.0.0), examples, revocation
+  walkthrough, interop 12 + 118, AOT sample 18 of 18, file-based app 12 of 12.
+- [ ] Push and open the PR (owner's go-ahead).
+- [ ] **Decide on #175 before tagging.** A holder can hide `allowedAction` when the signed capability refers to
+  its own id. The altered chain still verifies as `Valid` on this branch.
+- [ ] After merge (owner's go-ahead): tag `core-v7.0.0`, wait for nuget.org, then `aspnet-v7.0.0`. Tags
+  publish to nuget.org, and a version number cannot be reused.
