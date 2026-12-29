@@ -181,6 +181,9 @@ delegating from a delegated capability that has none.
     when a delegator lies past the 16 chains searched.
   - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,
     and its key is no longer looked up.
+  - A signature covers what a proof states, not how the JSON spells it. A holder could respell a co-signer's
+    proof so that verification passed over it, and the revocation left that co-signer out. Such a proof is now
+    recorded, or, when its chain cannot be read, makes the answer false.
 
   [What to do about a false or `403`](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete).
 - **Revoking again succeeds (#195).** A new request to revoke what is already revoked returned false. It now
@@ -196,8 +199,9 @@ delegating from a delegated capability that has none.
   names the capability embedded in that proof, a holder could move one of the embedded capability's proofs into
   that member. The signature still verified, but the co-signer was no longer seen, so revoking the parent as
   taken from the altered copy left the original valid. `capabilityChain` in an object nested in a capability or
-  proof member is now `MalformedCapability`. zcap never writes such a member. The original copy verifies and can
-  be revoked as before. To revoke a co-signed parent, verify the copy you take it from first.
+  proof member, a delegation proof's `capability` included, is now `MalformedCapability`. zcap never writes such
+  a member. The original copy verifies and can be revoked as before. To revoke a co-signed parent, verify the
+  copy you take it from first.
 
 ### Changed
 

@@ -218,8 +218,8 @@ public interface IVerificationService
     /// <para>
     /// If the proofs name several chains (different copies of a parent), every chain on which the revoker
     /// may revoke is recorded, including one past a proof's own <c>expires</c> (#176). <b>True means that
-    /// the presented capability no longer verifies on this verifier</b>, whichever of its proofs a holder
-    /// keeps; an explicit root limits that to chains ending at it. False can therefore follow a completed
+    /// chain and invocation verification refuse the presented capability from now on</b>, whichever of its proofs
+    /// a holder keeps; an explicit root limits that to chains ending at it. False can therefore follow a completed
     /// write: when the capability still verifies on a chain that this revoker may not revoke, when a chain
     /// could not be checked, or when a delegator on the capability lies past the 16 chains searched (present
     /// that delegator's proof on its own).
@@ -230,7 +230,9 @@ public interface IVerificationService
     /// outage lasts, an operator can write the missing record (<see cref="IRevocationService.RevokeAsync"/> in
     /// <see cref="RevocationScope.Delegated(string)"/>); the next request then returns true. A proof by a signer
     /// that the parent does not list can never verify, so it does not hold the answer back and its key is not
-    /// looked up.
+    /// looked up. That is the resolvers' answer at the time of the call. A proof whose chain is written in a form
+    /// this verifier does not read counts as not checked if its signature verifies: the holder may have the
+    /// original.
     /// </para>
     /// <para>
     /// Consequences of scoping: a capability co-signed by several co-controllers of its parent, presented

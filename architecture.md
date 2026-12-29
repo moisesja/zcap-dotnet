@@ -92,9 +92,11 @@ where the model reads them (#175, #195). The first two apply to signing and veri
   holder writes the second at the top and nests the first, whose id then differs from the outer one. Nor can it see
   a proof member that names the capability embedded in that proof. There a holder can put an object and move one of
   the embedded capability's proofs into it: the signature still verifies, but the co-signer is gone from the model,
-  so revoking the parent as taken from that copy misses the co-signer's scope (#195). Only proofs can move that way,
-  because the embedded capability's own signature covers its other terms. `controller` and `expires` are not on this
-  list. Verification-method objects carry `controller`, and the id rule keeps both from being hidden.
+  so revoking the parent as taken from that copy misses the co-signer's scope (#195). `capability` on a delegation
+  proof is such a member too; only an invocation or revocation proof embeds a capability there. Only proofs can
+  move that way, because the embedded capability's own signature covers its other terms. `controller` and `expires`
+  are not on this list. Verification-method objects carry `controller`, and the id rule keeps both from being
+  hidden.
 - `SignCapabilityAsync` refuses a capability that names its own id in any extension member, even as a string,
   because 6.x verifiers accept altered copies of it. Verification accepts the plain string: it is harmless once
   altered copies are refused, and the capability must stay revocable. Parents in the chain are not held to this
@@ -441,11 +443,12 @@ A successful signed revocation means that the presented capability no longer ver
 verifier, whichever of its proofs a holder keeps (#195). The proofs of a leaf can name different
 copies of its parent, so the revocation walks every chain that verification would follow, not
 only the first that matches, and judges the revoker on each: controlling a link of one chain
-never revokes another. A second walk, only when a proof is past its own `expires`, adds the
-chains that a verifier with a slower clock might still accept. Each walk stops after the usual
-16 chains. If a walk was cut short or a check failed, one more pass takes the leaf's other
-proofs that name the first granted chain, embedded parent included, and stops after 16
-failures. The call returns false, keeps what it recorded and does not consume the nonce when:
+gives no authority over a chain that another delegator closed. A second walk, only when a proof
+is past its own `expires`, adds the chains that a verifier with a slower clock might still
+accept. Each walk stops after the usual 16 chains. If a walk was cut short, a check failed or a
+chain could not be read, one more pass takes the leaf's other proofs that name the first granted
+chain, embedded parent included, and stops after 16 failures. The call returns false, keeps what
+it recorded and does not consume the nonce when:
 
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
   lapses before the capability expires;
@@ -454,15 +457,31 @@ failures. The call returns false, keeps what it recorded and does not consume th
   signer, from an earlier call or from an operator, because the store key has no chain in it: the
   record then covers every chain that signer closed. A refusal on another chain settles nothing,
   since it was judged against another parent. One Warning per call names the delegators left out;
-- a walk was cut short and a delegator on the leaf is not recorded.
+- a walk was cut short and a delegator on the leaf is not recorded;
+- a proof names a chain that this verifier refuses to read, and its signature verifies or its key
+  cannot be looked up. RDFC signs statements, not their spelling, so a holder can write a genuine
+  proof in a form that is refused (the root reference as an object, an embedded parent without its
+  own `@context`, a value as an array of one) and keep the original. The signature, checked for at
+  most 16 of these proofs, tells such a proof from junk; the others count as not checked. A
+  delegation purpose written as an IRI needs no such rule: a revocation reads it as the compact term.
 
-A proof that can never verify does not count, or a holder could keep every revocation from
-succeeding with a junk proof whose host never answers. So a revocation asks the controllers of
-the parent, which is verified by then, before it looks up the signer's key, where verification
-checks the signature first. A forged proof under the name of a listed controller still counts
-while that controller cannot be reached. What is an answer and what is a fault follows the
-resolver contracts: a resolver that reports an outage as `notFound` lets the revocation
-succeed without that co-signer.
+A proof that can never verify does not count, or a junk proof whose host never answers would keep
+a revocation from succeeding. So a revocation asks the controllers of the parent, which is
+verified by then, before it looks up the signer's key, where verification checks the signature
+first. A holder who wants a `false` can still get one, because each of these might be genuine: a
+forged proof under the name of a listed controller, while that controller cannot be reached; the
+same under a copy of the parent that the holder delegated from another capability of their own,
+with a controller they chose; a proof on a chain that cannot be read. Everything else is recorded
+in each case, and the copy without that proof can be revoked.
+
+What is an answer and what is a fault follows the resolver contracts: a resolver that reports an
+outage as `notFound` lets the revocation succeed without that co-signer. An answer holds for that
+moment: a DID document that lists the signer's key later, or a root that is registered later, can
+bring a refused chain to life.
+
+A controller that refuses a signer is not asked about that signer again, one that cannot be
+reached is asked at most twice, and a root that cannot be looked up once per walk. A capability
+under a parent with n controllers can cost up to n questions for each proof examined.
 
 An existing record is left as it is, so a repeated revocation succeeds without rewriting who
 revoked first and why. Like the reference server, which refuses a duplicate, the signed path

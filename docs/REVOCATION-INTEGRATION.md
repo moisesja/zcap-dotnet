@@ -81,17 +81,22 @@ Runnable demo:
 A capability can carry the proofs of several delegators, and each is revoked under its own record.
 `RevokeCapabilityAsync` returns `false`, and the endpoint `403`, while the capability could still verify
 under one of them (#195). What the signer may revoke and the verifier could check is recorded anyway. The
-status does not tell these cases apart; the log does.
+status does not tell these cases apart; the log does. The Warning can also accompany a `200`, when it names only
+delegators whose proofs have expired: this verifier refuses those anyway.
 
 - **A co-signer could not be checked**, because a key, a controller document or a root could not be looked
   up. One Warning names the delegators: `The revocation of … omits a co-signer that could not be checked`.
   Send the same request again. Once it is no longer fresh (five minutes by default), sign a new one.
 - **The co-signer stays unreachable.** Anyone who holds the capability can add a proof under the name of a
-  controller of its parent, and only that controller's key shows whether it is genuine. An operator who
+  controller of its parent, and only that controller's key shows whether it is genuine. A holder with another
+  capability can even delegate a copy of the parent to a controller they made up. An operator who
   wants it revoked either way writes a record with `IRevocationService.RevokeAsync` for the capability id in
   `RevocationScope.Delegated(<the delegator from the Warning>)`, without `ExpiresAt` or with the
   capability's own. The next signed request then returns `true`. A revoker can also send the capability
   without that proof: `true` then covers that copy, and a genuine proof of the co-signer stays usable.
+- **A co-signer's proof is written in a form the verifier does not read.** The same Warning names that delegator,
+  with the refusal as its cause. The capability was altered after it was signed: revoke the copy as it was
+  issued. If the signer is unknown to you, drop that proof or write a record for it, as above.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it.
 - **More than 16 chains.** Send the capability in parts, each with some of the proofs.
@@ -105,7 +110,8 @@ A resolver decides what counts as an answer. `CapabilityValidationException` wit
 the resolution errors `notFound`, `invalidDid`, `invalidDidUrl`, `methodNotSupported` and
 `representationNotSupported`, mean that the proof can never verify. A resolver that reports an outage that
 way lets a revocation succeed without that co-signer. NetDid's did:webvh resolver returns `notFound` for an
-outage too.
+outage too. So does a DID document that does not list the signer's key at that moment, or a root resolver that
+answers null. If either changes later, revoke again.
 
 ## 2. Expose Revocation in Other Ways
 
