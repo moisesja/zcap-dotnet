@@ -124,7 +124,8 @@ public class JcsTests
     [Theory]
     [MemberData(nameof(PinnedNodes))]
     public void NetCidNodeOverload_BytesArePinned(JsonNode? node, string expected)
-        => Encoding.UTF8.GetString(NetCid.JcsCanonicalizer.Canonicalize(node)).Should().Be(expected);
+        // Compare bytes: decoding would turn an invalid byte into U+FFFD and hide it.
+        => NetCid.JcsCanonicalizer.Canonicalize(node).Should().Equal(Encoding.UTF8.GetBytes(expected));
 
     [Fact]
     public void NetCidNodeOverload_RefusesNestingBeyond64Levels()
@@ -306,7 +307,7 @@ public class JcsTests
         var window = new WindowCaveat { Bounds = new WindowBounds { Start = "s", End = "e" }, Weight = 0 };
         var element = CaveatCodec.Write(window, registry);
         element.GetRawText().Should().Be("""{"bounds":{"end":"e","start":"s"},"type":"Window","weight":0}""");
-        Encoding.UTF8.GetString(NetCid.JcsCanonicalizer.Canonicalize(element)).Should().Be(element.GetRawText());
+        NetCid.JcsCanonicalizer.Canonicalize(element).Should().Equal(Encoding.UTF8.GetBytes(element.GetRawText()));
     }
 
     private static CaveatTypeRegistry Registry() => CaveatTestBed.NewRegistry().Register<WindowCaveat>("Window");

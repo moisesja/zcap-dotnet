@@ -50,7 +50,7 @@ Where both throw, the type can differ: NetCid reports `JcsFormatException` for c
 - [x] Update `architecture.md` and the `[7.0.0]` section of `CHANGELOG.md`.
 - [x] Full verification, below.
 - [x] Red team, below.
-- [ ] PR (covered by the owner's request).
+- [x] PR #192.
 
 ## Results (2026-12-28, macOS arm64, SDK 10.0.405)
 
@@ -83,3 +83,13 @@ between the two builds. What it found in this change, all reproduced and fixed:
   test comment said the helper was used "up to 6.0.1" when only 6.0.1 had it.
 
 Observations outside this change went to the owner.
+
+## Review of PR #192 (2026-12-29)
+
+One non-blocking finding, reproduced and fixed. The review found no problem in the six call sites.
+
+- [x] **`NetCidNodeOverload_BytesArePinned` compared decoded text.** Decoding turns an invalid byte into U+FFFD, so with one
+  `FF` in place of `EF BF BD` all 21 rows still passed. It now compares bytes, and the same edit fails the U+FFFD row.
+- [x] `CaveatCodec_Write_OmitsNullParametersAndRoundTrips` had the same pattern and compares bytes too. The other `Write`
+  pins read `GetRawText()`, which throws on an invalid byte, so they stay as they are.
+- [x] Release build with 0 warnings; 1,007 of 1,007 tests.
