@@ -143,4 +143,6 @@ builder.Services.AddZcapCaveatHandler<EpsilonBudgetLedger>();
 The revocation endpoint accepts caveat-bearing capabilities whose types are registered.
 `AddZcapValidWhileTrueSupport` stays removed: no capability-supplied URL is fetched.
 Submit signed revocations to the target verifier and use shared durable revocation state
-across replicas.
+across replicas. A custom `IRevocationStore` has to remove lapsed records itself: since 7.0.0 the library only
+ignores them. See
+[the revocation guide](https://github.com/moisesja/zcap-dotnet/blob/main/docs/REVOCATION-INTEGRATION.md#3-persistence-strategies-for-revocation-registries).

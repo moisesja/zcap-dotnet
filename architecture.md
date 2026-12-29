@@ -534,9 +534,18 @@ The store key is `RevocationScope.KeyFor(id)`, a SHA-256 over the RFC 8785 form 
 and the scope's text, so no bare id is ever a key and collation cannot merge records.
 Stores implement `UpsertAsync`, a batched `GetAsync(keys)` and `DeleteAsync(key)`.
 `RevocationService` refuses a returned record whose key it did not request or whose stored
-id and scope disagree with its key, reads each record back after writing it, and evicts
-expired records by exact key, so a store that drops or rewrites the scope fails
-verification closed instead of widening a revocation. Revocation is looked up after a
+id and scope disagree with its key, and reads each record back after writing it, so a store
+that drops or rewrites the scope fails verification closed instead of widening a revocation.
+
+Checking a capability never deletes a revocation record (#195). A record past its `ExpiresAt` is
+ignored, and removing it is up to the store. Until 7.0.0 a check deleted it by key after reading it, so a
+revocation that replaced the record in between was deleted too, after its signer was told
+`true`. A store therefore removes lapsed records in one step that looks at the record it removes:
+the in-memory store does so on one write in 100, and the demo's SQLite store with a single `DELETE`
+from a background service. The library no longer calls `DeleteAsync`; it stays in the interface for
+the application. Verification only reads, so it also works on a read-only replica.
+
+Revocation is looked up after a
 link's proof verifies, once per chain, where the JS stack runs `inspectCapabilityChain`;
 the standalone proof path evaluates each leaf proof as its own candidate (link first, then
 its ancestry), reaches every ancestor through the nested embedded parents, and verifies

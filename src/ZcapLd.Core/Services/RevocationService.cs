@@ -12,6 +12,10 @@ namespace ZcapLd.Core.Services;
 /// A violation throws, so the verifier fails closed (<c>CouldNotVerify</c>, or a false revocation
 /// result with the replay nonce unconsumed) rather than treating a scoped revocation as global or as
 /// missing.
+/// <para>
+/// A record past its <see cref="RevocationRecord.ExpiresAt"/> is ignored and never deleted (#195): between the
+/// read and the delete, a revocation could replace it with one that counts. Removing such records is up to the store.
+/// </para>
 /// </remarks>
 public sealed class RevocationService : IRevocationService
 {
@@ -142,28 +146,13 @@ public sealed class RevocationService : IRevocationService
                     "The revocation store returned a record that was not requested or is keyed inconsistently with its id and scope.");
             }
 
-            byKey[record.Key] = record;
+            if (!IsExpired(record))
+            {
+                byKey[record.Key] = record;
+            }
         }
 
-        foreach (var key in ordered)
-        {
-            if (!byKey.TryGetValue(key, out var record))
-            {
-                continue;
-            }
-
-            if (IsExpired(record))
-            {
-                // Expiry cleanup deletes by the exact key: deleting by id would let a short-lived record
-                // in one scope remove a legitimate record for the same id in another.
-                await _store.DeleteAsync(key, cancellationToken);
-                continue;
-            }
-
-            return record;
-        }
-
-        return null;
+        return ordered.Where(byKey.ContainsKey).Select(key => byKey[key]).FirstOrDefault();
     }
 
     /// <summary>True when the store returned a well-formed record under one of the requested keys.</summary>

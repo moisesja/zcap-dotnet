@@ -60,7 +60,7 @@ public class RevocationServiceTests
     }
 
     [Fact]
-    public async Task IsRevokedAsync_ExpiredRecord_ShouldReturnFalseAndEvictOnlyThatKey()
+    public async Task IsRevokedAsync_ExpiredRecord_ShouldReturnFalseAndDeleteNothing()
     {
         // Arrange
         var store = new InMemoryRevocationStore();
@@ -79,10 +79,10 @@ public class RevocationServiceTests
         // Act
         var isRevoked = await service.IsRevokedAsync(capabilityId, Mallory);
 
-        // Assert: expiry cleanup deletes by exact key, so Mallory's short-lived record cannot take
-        // Alice's record for the same id with it (#158).
+        // Assert: a check only ignores the lapsed record (#195), and it says nothing about Alice's record
+        // for the same id (#158).
         isRevoked.Should().BeFalse();
-        (await store.GetAsync([Mallory.KeyFor(capabilityId)])).Should().BeEmpty();
+        (await store.GetAsync([Mallory.KeyFor(capabilityId)])).Should().ContainSingle();
         (await store.GetAsync([Alice.KeyFor(capabilityId)])).Should().ContainSingle();
         (await service.IsRevokedAsync(capabilityId, Alice)).Should().BeTrue();
     }

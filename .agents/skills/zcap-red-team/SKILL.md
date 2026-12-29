@@ -68,6 +68,8 @@ decide.
 - A revocation that returns `true` while a copy with any subset of the presented proofs verifies, now or once an
   outage ends: a co-signer, a second parent copy or a root that cannot be looked up, 17 chains, a record that lapses.
 - The reverse: a holder or an outsider who keeps a revocation from ever returning `true`.
+- A store that pauses between its read and its return, with a write in the pause. Look for a read followed by a delete
+  or a write by key: it acts on whatever the key holds by then.
 
 **Malformed input** (raw strings, in Development and in Production; expect a 4xx with a fixed message and no exception detail)
 - A duplicate key at the top level and nested, `[]`, `{}`, `null` members, wrong JSON types, a lone surrogate, an

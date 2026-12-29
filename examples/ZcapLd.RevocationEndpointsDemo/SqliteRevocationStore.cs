@@ -148,6 +148,25 @@ public sealed class SqliteRevocationStore : IRevocationStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Removes the records that lapsed before <paramref name="cutoff"/> (UTC). The library never deletes a record, so
+    /// call this from time to time, outside of verification. It is one statement on purpose: reading lapsed rows and
+    /// then deleting them by key could remove a revocation that replaced one of them in between.
+    /// </summary>
+    public async Task<int> DeleteLapsedAsync(DateTime cutoff, CancellationToken cancellationToken = default)
+    {
+        // Dates are stored in UTC and in one fixed format, so they sort as text.
+        const string sql = "DELETE FROM revocation_records WHERE expires_at <= $cutoff;";
+
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$cutoff", cutoff.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     private static void AddRecordParameters(SqliteCommand command, RevocationRecord record)
     {
         command.Parameters.AddWithValue("$revocationKey", record.Key);

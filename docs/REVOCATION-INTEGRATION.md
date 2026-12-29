@@ -96,7 +96,9 @@ status does not tell these cases apart; the log does.
 - **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
   verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
   altered after it was signed: revoke the copy as it was issued. If the signer is unknown to you, or the copy as issued
-  gives the same answer, drop that proof or write a record for it, as above.
+  gives the same answer, drop that proof or write a record for it, as above. Verification does not refuse a capability
+  because one of its proofs is bad: its other proofs still count. So a revocation records what it can confirm, and returns
+  `false` as long as it cannot be sure of the rest.
 - **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
   object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
@@ -204,6 +206,8 @@ Use `InMemoryRevocationStore`:
 var revocationService = new RevocationService(new InMemoryRevocationStore());
 ```
 
+It removes lapsed records by itself, on one write in 100.
+
 ### Strategy B: Relational/NoSQL Store
 
 Implement `IRevocationStore` and register it. The contract (#158):
@@ -219,7 +223,17 @@ Implement `IRevocationStore` and register it. The contract (#158):
   each record back after writing it, so a store that drops or rewrites the scope fails verification
   closed instead of widening a revocation.
 - `GetAsync(keys)` returns the records stored under any of the given keys (a few dozen at most,
-  two per chain link); `DeleteAsync(key)` removes one row.
+  two per chain link).
+- **Lapsed records stay until your store removes them.** Since 7.0.0 the library never deletes a record: it
+  ignores one past its `ExpiresAt`, and a revocation replaces it (#195). Only records with an `ExpiresAt` lapse, and
+  a signed revocation writes none, so many stores need no cleanup. If yours does, run it outside of
+  verification, as one statement that removes a row only if it is still lapsed. Do not read lapsed rows first and
+  then delete them by key: a revocation written in between would be deleted, and the capability would verify again after
+  the revoker was told `true`. If several verifiers share the store, leave a margin for the slowest clock.
+- `DeleteAsync(key)` removes one row. The library does not call it. It is for your own tools, for example to take back a
+  revocation that was made by mistake. The capability can verify again afterwards.
+- Checking a capability only reads, so a verifier that takes no revocations can use a read-only replica. Mind its lag:
+  a revocation counts there once it has been replicated.
 - Upgrading from 5.x: migrate each bare-id row to a record with `Scope = RevocationScope.Unscoped`
   and `Key = RevocationScope.Unscoped.KeyFor(capabilityId)`. Unscoped records apply to their id on
   every chain, so recorded revocations keep working; new signed revocations are always scoped.
@@ -236,12 +250,17 @@ public sealed class SqlRevocationStore : IRevocationStore
         => Task.FromResult<IReadOnlyList<RevocationRecord>>([]); // SELECT … WHERE revocation_key IN (…), Scope = RevocationScope.Parse(row.scope)
 
     public Task DeleteAsync(string key, CancellationToken cancellationToken = default)
-        => Task.CompletedTask; // DELETE … WHERE revocation_key = key
+        => Task.CompletedTask; // DELETE … WHERE revocation_key = key; for your own tools, the library does not call it
+
+    // Not part of the interface. Run it on a schedule, with a cutoff an hour in the past, for example.
+    public Task DeleteLapsedAsync(DateTime cutoff, CancellationToken cancellationToken = default)
+        => Task.CompletedTask; // DELETE … WHERE expires_at <= cutoff, as one statement
 }
 ```
 
 The contract tests in `tests/ZcapLd.AspNetCore.Tests/RevocationStoreContractTests.cs` run against
-the in-memory and SQLite stores; run them against yours.
+the in-memory and SQLite stores; run them against yours. In the demo, `SqliteRevocationStore.DeleteLapsedAsync` and
+`LapsedRevocationCleanup` show the cleanup.
 
 ASP.NET adapter registration:
 
@@ -265,7 +284,7 @@ Implement `IRevocationStore` as a composite:
 - Read-through cache for `GetAsync`, keyed by record key
 - Durable write-through in `UpsertAsync` (the service reads the key back immediately, so the
   cache must not serve a stale miss for a key just written)
-- Coordinated delete/expiration cleanup by exact key
+- Cleanup of lapsed records in the durable store, as in Strategy B; a cache entry must not outlive a write to its key
 
 ## 4. Revocation across verifier instances
 
@@ -315,8 +334,7 @@ URLs as trusted revocation policy.
 
 - `VerificationService` checks revocation during proof, chain, and invocation verification, after
   each link's delegation proof verifies and under that proof's delegator.
-- `RevocationService` treats expired revocation records as inactive and deletes them on read, by
-  exact key.
+- `RevocationService` ignores a revocation record past its `ExpiresAt` and never deletes one; see Strategy B.
 - For production, implement authorization policy in your endpoint/service boundary to validate who is allowed to revoke.
 
 ### Security note — `reason`/`metadata` are signed but informational (6.0.0)

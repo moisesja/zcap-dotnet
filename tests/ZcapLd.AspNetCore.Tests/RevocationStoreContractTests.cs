@@ -1,5 +1,6 @@
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using ZcapLd.Core.Models;
 using ZcapLd.Core.Services;
@@ -147,6 +148,49 @@ public sealed class RevocationStoreContractTests : IDisposable
         (await service.IsRevokedAsync("urn:uuid:scoped", Alice)).Should().BeFalse();
         (await service.IsRevokedAsync("urn:uuid:legacy", Alice)).Should().BeTrue();
         (await service.IsRevokedAsync("urn:uuid:legacy", RevocationScope.Root)).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Sqlite_DeleteLapsed_RemovesOnlyRowsThatAreStillLapsed()
+    {
+        var store = new SqliteRevocationStore(ConnectionString);
+        var cutoff = DateTime.UtcNow;
+        var lapsed = Record("urn:uuid:lapsed", Alice) with { ExpiresAt = cutoff.AddMinutes(-1) };
+        var atCutoff = Record("urn:uuid:at-cutoff", Alice) with { ExpiresAt = cutoff };
+        var replaced = Record("urn:uuid:replaced", Alice) with { ExpiresAt = cutoff.AddMinutes(-1) };
+        var otherScope = Record("urn:uuid:lapsed", Mallory) with { ExpiresAt = null };
+        var live = Record("urn:uuid:live", Alice) with { ExpiresAt = cutoff.AddTicks(1) };
+        foreach (var record in new[] { lapsed, atCutoff, replaced, otherScope, live, replaced with { ExpiresAt = null } })
+        {
+            await store.UpsertAsync(record);
+        }
+
+        (await store.DeleteLapsedAsync(cutoff)).Should().Be(2);
+
+        (await store.GetAsync([lapsed.Key, atCutoff.Key, replaced.Key, otherScope.Key, live.Key])).Select(record => record.Key)
+            .Should().BeEquivalentTo([replaced.Key, otherScope.Key, live.Key]);
+        (await store.DeleteLapsedAsync(cutoff)).Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Cleanup_RemovesRecordsThatLapsedOverAnHourAgo()
+    {
+        var store = new SqliteRevocationStore(ConnectionString);
+        var old = Record("urn:uuid:old", Alice) with { ExpiresAt = DateTime.UtcNow.AddHours(-2) };
+        var recent = Record("urn:uuid:recent", Alice) with { ExpiresAt = DateTime.UtcNow.AddMinutes(-30) };
+        await store.UpsertAsync(old);
+        await store.UpsertAsync(recent);
+        using var cleanup = new LapsedRevocationCleanup(store, NullLogger<LapsedRevocationCleanup>.Instance);
+
+        await cleanup.StartAsync(CancellationToken.None);
+        for (var i = 0; i < 200 && (await store.GetAsync([old.Key])).Count > 0; i++)
+        {
+            await Task.Delay(25);
+        }
+
+        await cleanup.StopAsync(CancellationToken.None);
+        (await store.GetAsync([old.Key, recent.Key])).Should().ContainSingle().Which.Key.Should().Be(recent.Key,
+            "a verifier with a slow clock may still count a record that lapsed recently");
     }
 
     [Fact]

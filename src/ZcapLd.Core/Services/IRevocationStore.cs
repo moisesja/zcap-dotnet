@@ -18,8 +18,15 @@ namespace ZcapLd.Core.Services;
 /// lookup asks for a few dozen keys at most (two per chain link). The store must be read-your-writes
 /// for the writer: the service reads a record back immediately after <see cref="UpsertAsync"/>, so an
 /// eventually consistent backend fails that revocation (the request can be retried; its nonce is not
-/// consumed). <see cref="DeleteAsync"/> is called during verification to evict an expired record, so a
-/// read-only replica fails such a verification closed (<c>CouldNotVerify</c>).
+/// consumed).
+/// <para>
+/// The library reads and writes records but never deletes one (#195), so verification also works on a read-only
+/// replica. A record past its <see cref="RevocationRecord.ExpiresAt"/> is ignored and stays until the store
+/// removes it. Do that outside of verification, in one step that removes a record only if it has still lapsed, for example
+/// <c>DELETE … WHERE expires_at &lt;= now</c>. Reading a record and then deleting by its key can remove a revocation
+/// that was written in between, and the capability would verify again. If verifiers share the store, leave a margin for the
+/// one with the slowest clock.
+/// </para>
 /// </remarks>
 public interface IRevocationStore
 {
@@ -35,7 +42,9 @@ public interface IRevocationStore
     Task<IReadOnlyList<RevocationRecord>> GetAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Deletes the record stored under <paramref name="key"/>, if any.
+    /// Deletes the record stored under <paramref name="key"/>, if any. The library does not call this. It is for
+    /// the application, to take a revocation back or to clear test data: the capability can verify again
+    /// afterwards. Do not use it to remove lapsed records; see the remarks on <see cref="IRevocationStore"/>.
     /// </summary>
     Task DeleteAsync(string key, CancellationToken cancellationToken = default);
 }

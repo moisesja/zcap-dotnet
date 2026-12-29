@@ -156,3 +156,6 @@ owners no longer lets one revoke the other's capabilities. `SqliteRevocationStor
 record's opaque digest (`revocation_key`) and, at startup, migrates a pre-6.0 `revocation_registry`
 table into unscoped records, which every chain honours as before. See
 [Revocation scope](../../architecture.md#revocation-scope).
+
+The library ignores a record past its `ExpiresAt` but never deletes one. Here `LapsedRevocationCleanup`, a background
+service, removes them once an hour with a single `DELETE` (`SqliteRevocationStore.DeleteLapsedAsync`), an hour after they lapsed.

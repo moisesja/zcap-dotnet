@@ -192,6 +192,16 @@ delegating from a delegated capability that has none.
   returns true, and the endpoint `200`, for a signer with authority, and the first record stays as it is.
   Replaying a completed request is still refused. A record in the same scope that would lapse before the
   capability expires, which only an operator can have written, is replaced by a permanent one.
+- **Checking a capability never deletes a revocation record (#195).** A check deleted a record past its `ExpiresAt`
+  by its key. A revocation that replaced the record at that moment was deleted with it, after its signer had been told
+  that it succeeded, and the capability worked again. A lapsed record is now only ignored.
+  - **Custom stores: lapsed records stay until your store removes them.** Do it outside of verification, in one
+    statement that removes a row only if it is still lapsed. Only records with an `ExpiresAt` are affected; signed
+    revocations write none. See [the store contract](docs/REVOCATION-INTEGRATION.md#3-persistence-strategies-for-revocation-registries).
+  - The library no longer calls `IRevocationStore.DeleteAsync`. It stays in the interface for your own tools.
+  - Checks only read, so they also work on a read-only replica of the store, where a lapsed record used to
+    cause `CouldNotVerify`.
+  - `InMemoryRevocationStore` removes lapsed records by itself, on one write in 100.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation

@@ -62,7 +62,8 @@ signed the capability (the DID of its delegation proof's verification method, as
 `bedrock-zcap-storage` keys them), the root, or, for migrated 5.x and operator records only,
 every chain. A forged copy of an id under another chain lands in the forger's scope, where no
 genuine chain looks. Custom `IRevocationStore`s key rows by `RevocationRecord.Key`, never by the
-id. See [Revocation scope](https://github.com/moisesja/zcap-dotnet/blob/main/architecture.md#revocation-scope).
+id. Since 7.0.0 the library never deletes a record: one past its `ExpiresAt` is ignored and stays until the store
+removes it, in one conditional statement and outside of verification. See [Revocation scope](https://github.com/moisesja/zcap-dotnet/blob/main/architecture.md#revocation-scope).
 
 Native AOT, trimming and .NET 10 file-based apps (`dotnet run app.cs`) are supported since 6.0.1; the
 package declares `IsAotCompatible` (#154). zcap's wire models serialize through source-generated metadata,

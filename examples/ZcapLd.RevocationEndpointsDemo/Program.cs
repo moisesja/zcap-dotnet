@@ -29,6 +29,7 @@ builder.Services.AddZcapServices();
 // Override the revocation store with the SQLite-backed implementation (Replace-based, so it must
 // run after AddZcapServices, which registers the in-memory store via TryAdd).
 builder.Services.AddZcapRevocationSupport(_ => new SqliteRevocationStore(connectionString));
+builder.Services.AddHostedService<LapsedRevocationCleanup>();
 
 // A spec-exact delegation chain references the root by id only (Issue #50), so verifying a
 // *delegated* invocation or authorizing its revocation requires resolving that root. A real resource
