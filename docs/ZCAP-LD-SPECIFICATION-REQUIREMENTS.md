@@ -123,6 +123,7 @@ their tests:
 | --- | --- |
 | Type and every parameter value are signed; post-signing edits fail, including the embedded ancestor | `CaveatTamperingTests` |
 | Inputs RDFC would drop are rejected (undeclared parameter, unregistered type, missing type context, non-canonical number, null, aliases, nested placement) | `CaveatIntegrityTests` |
+| The issuer refuses an unpaired surrogate or invalid UTF-8 instead of signing U+FFFD. For caveat classes that follow the profile's rules for text, the default attenuation rule accepts ill-formed text only if it is the same text in the same place, and does not throw on it, so an unchanged caveat below a revoked link does not hide `Revoked` (#186) | `CaveatIllFormedTextTests`, `CaveatJsonEncoderTests` |
 | Children restate and narrow every inherited caveat, even when signed by the real parent controller | `CaveatAttenuationTests` |
 | Only invocation authorizes; chain/proof APIs return `CaveatEnforcementRequired`; missing handler is `UnsupportedCaveat` before the nonce is used | `CaveatIssuanceAndProfileTests`, `CaveatIntegrityTests` |
 | Handlers run after replay checks, atomically debit hierarchical budgets, release on later denial | `CaveatEnforcementTests` |

@@ -1884,7 +1884,7 @@ public class VerificationService : IVerificationService
             bool narrows;
             try
             {
-                narrows = childCaveat.IsAttenuationOf(parentCaveat.Value!);
+                narrows = CaveatCodec.Narrows(childCaveat, parentCaveat.Value!);
             }
             catch (Exception ex)
             {

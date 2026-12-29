@@ -196,7 +196,7 @@ public class CapabilityService : ICapabilityService
                 throw new ArgumentException($"Caveat type '{caveat.Type}' is given more than once.", nameof(requested));
             var json = CaveatCodec.Write(caveat, _caveats);
             if (inherited.FirstOrDefault(entry => entry.Registration.Type == caveat.Type)?.Value is { } parentCaveat &&
-                !caveat.IsAttenuationOf(parentCaveat))
+                !CaveatCodec.Narrows(caveat, parentCaveat))
                 throw new InvalidOperationException(
                     $"Caveat '{caveat.Type}' would widen the parent's caveat. Child capabilities cannot expand authority.");
             result[caveat.Type] = json;

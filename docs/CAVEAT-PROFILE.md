@@ -76,8 +76,9 @@ The rules below refuse all of these first, with a specific outcome:
    - no `null` (DataProofs' JCS fallback strips nulls);
    - nesting depth ≤ 8 and ≤ 1024 values per capability;
    - no duplicate member names;
-   - strings ≤ 4096 characters, with no control characters, no U+2028/U+2029 and no unpaired
-     surrogates;
+   - strings ≤ 4096 characters, with no control characters, no U+2028/U+2029, no unpaired
+     surrogates and no invalid UTF-8. The issuer refuses ill-formed text before the serializer can
+     replace it with U+FFFD (#186); U+FFFD supplied on purpose is ordinary text;
    - numbers that are finite and written exactly in RFC 8785 form, without an exponent, and
      either 0 or of magnitude 0.0001…2⁵³.
 
@@ -243,6 +244,23 @@ both overloads, but options-level converters declared on the context (`UseString
 `Converters = …`) are not, so enum parameters are checked at registration and must serialize as
 JSON numbers; an `object`-typed parameter reads back as a `JsonElement` and, without reflection,
 can hold only a string, a `JsonElement`/`JsonNode` or arrays of those.
+
+A caveat class must not change text on its way to or from JSON:
+
+- **Give the writer the original text.** In a `[JsonConverter]`, pass the string to `WriteStringValue`, or serialize it
+  with the options you are given. Do so in each call, on the calling thread and in the order in which you write it. The
+  library can miss or misplace ill-formed text that your converter:
+  - encodes itself, for example with `Encoding.UTF8.GetBytes`, `JsonEncodedText`, a `JavaScriptEncoder`, or
+    `JsonSerializer` with options of your own;
+  - keeps as JSON from an earlier call;
+  - serializes in parallel, or on a thread that does not get the caller's `ExecutionContext`;
+  - serializes in one order and writes in another.
+
+  Such text can then still be signed as U+FFFD, and the default `IsAttenuationOf` can accept a different ill-formed
+  value or refuse an unchanged one. Well-formed text is not affected.
+- **Cut text on a character boundary.** A property that cuts a string can split a surrogate pair. The issuer refuses
+  the result. A verifier compares the values as the class read them, and the default `IsAttenuationOf` then accepts a
+  child only if the class writes both values as the same JSON, with dictionary entries in the same order.
 
 Register every type before the services are first resolved: a registry is frozen when a
 service receives it. `capability.GetCaveats(registry)` reads validated caveats (form only, not

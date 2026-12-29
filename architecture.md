@@ -235,6 +235,18 @@ disallowed, strict numbers, nullability and `required` honoured, the overriding 
 dropped) over the registration's resolver, a `DefaultJsonTypeInfoResolver` or the originating
 resolver of the caller's `JsonSerializerContext`, and prove at registration that it covers every
 parameter type. Every caveat read, write and comparison goes through that `JsonTypeInfo`.
+
+Its encoder, `CaveatJsonEncoder`, always writes the bytes of `UnsafeRelaxedJsonEscaping`, which puts U+FFFD
+in place of an unpaired surrogate or invalid UTF-8 (#186). `CaveatCodec.Write` asks it to refuse such text; a
+check on the output would come too late. A comparison serializes each caveat once and asks it to record the
+text behind every U+FFFD, in the order in which the serializer gets it. If any was ill formed, the two are
+equal only when the JSON and the records are the same. Ill-formed text throws nothing here, and converters see
+the text they would see without #186. That matters because the verifier checks attenuation before revocation: a
+fault there would turn `Revoked` into `CouldNotVerify`, and a holder could cause it by adding a caveat below
+the revoked link. The request belongs to the operation (an `AsyncLocal`) and ends with it. It is not on the
+options, because a converter may keep the options it is given. Caveat code that runs while a capability is read
+or verified runs outside of it, because a getter may do that while its own caveat is written.
+
 `Caveat.IsAttenuationOf`, which has no registry in scope, compares parameters through a
 process-wide `Type -> JsonTypeInfo` metadata cache that both overloads fill; the cache holds
 serializer metadata, not accepted types, so the no-global-registry rule is unchanged. The
