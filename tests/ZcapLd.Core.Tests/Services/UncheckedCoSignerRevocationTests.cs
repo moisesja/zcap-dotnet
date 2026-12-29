@@ -599,16 +599,22 @@ public class UncheckedCoSignerRevocationTests
     }
 
     [Theory(DisplayName = "A chain below a revoked ancestor counts as revoked only if that record lasts")]
-    [InlineData(null, false, true)]
-    [InlineData(0, false, true)]
-    [InlineData(-1, false, false)]
-    [InlineData(null, true, true)]
-    [InlineData(-1, true, false)]
-    public async Task ChainBelowARevokedAncestor(int? secondsAfterTheLeaf, bool rootSuspendedToo, bool dead)
+    [InlineData(null, null, true)]
+    [InlineData(0, null, true)]
+    [InlineData(-1, null, false)]
+    [InlineData(null, "root suspended", true)]
+    [InlineData(-1, "root suspended", false)]
+    [InlineData(-1, "root suspended, and revoked in every scope", true)]
+    public async Task ChainBelowARevokedAncestor(int? secondsAfterTheLeaf, string? also, bool dead)
     {
         var lower = _dids.GenerateDidKey();
         var (leaf, owner, _, secondRoot, secondParent) = await TwoParentsAsync(secondOwner: lower);
-        if (rootSuspendedToo)
+        if (also == "root suspended, and revoked in every scope")
+            await _revocations.RevokeAsync(new()
+            {
+                CapabilityId = secondRoot.Id, Scope = RevocationScope.Unscoped, RevokedBy = "did:example:operator"
+            });
+        if (also is not null)
             await _revocations.RevokeAsync(new()
             {
                 CapabilityId = secondRoot.Id, Scope = RevocationScope.Root, RevokedBy = "did:example:operator",
@@ -759,6 +765,27 @@ public class UncheckedCoSignerRevocationTests
         (await OutcomeAsync(full)).Should().Be(VerificationOutcome.Revoked);
         (await RecordAsync(full, leaf.Alice)).Should().NotBeNull();
         (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue("the copy trimmed to the live chain has nothing left to check");
+    }
+
+    // Bob's own proof has no date. The one that has passed is on his copy of the parent.
+    [Fact(DisplayName = "The copy without a proof whose parent has lapsed completes the revocation when its signer is gone")]
+    public async Task ExpiredProofOnACoSignersParent_CanBeTrimmed()
+    {
+        string owner = _dids.GenerateDidKey(), alice = _dids.GenerateDidKey(), bob = _dids.GenerateDidKey();
+        var root = await RootAsync(owner);
+        var parent = await _caps.DelegateCapabilityAsync(root, alice, new[] { "read" }, DateTime.UtcNow.AddDays(3), owner);
+        var lapsed = CapabilityJson.Parse(CapabilityJson.Serialize(parent));
+        lapsed.Controller = bob;
+        lapsed.Proof = await SignAsync(lapsed, owner, [root.Id]);
+        await ExpireAsync(lapsed, owner, lapsed.Proof!.Primary);
+        var leaf = await _caps.DelegateCapabilityAsync(parent, _dids.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(2), alice);
+        var bobs = await SignAsync(leaf, bob, [root.Id, lapsed]);
+        Break(bob, "timeout");
+
+        (await RevokeAsync(With(leaf, leaf.Proof!.Primary, bobs), owner)).Should().BeFalse();
+        (await RecordAsync(leaf, alice)).Should().NotBeNull("the valid chain is recorded whatever the other one does");
+
+        (await RevokeAsync(With(leaf, leaf.Proof!.Primary), owner)).Should().BeTrue();
     }
 
     // Nothing fails here, but the search and the pass over the co-signers both stop before they reach Bob.

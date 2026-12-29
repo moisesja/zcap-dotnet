@@ -44,7 +44,8 @@ public class RespelledProofRevocationTests
 
     /// <summary>
     /// A capability with a proof of Alice and one of Bob: under a root that both control, under a delegated parent
-    /// that both control, or each under their own copy of the parent.
+    /// that both control, or each under their own copy of the parent. "deep" puts a capability that restricts the
+    /// actions above that parent, and "two owners" gives Bob's copy a proof that does not verify before the genuine one.
     /// </summary>
     private async Task<Leaf> CoSignedAsync(string shape)
     {
@@ -52,25 +53,37 @@ public class RespelledProofRevocationTests
         var root = _did.RegisterRoot(await _caps.CreateRootCapabilityAsync(
             shape == "root" ? new[] { alice, bob } : new[] { owner }, $"https://respelled.example/{Guid.NewGuid()}"));
         Capability parent = root, bobsParent = root;
+        object[] ancestors = [root.Id];
         if (shape != "root")
         {
-            bobsParent = parent = await _caps.DelegateCapabilityAsync(root,
-                shape == "one parent" ? ControllerSet.FromValues([alice, bob]) : alice, new[] { "read" }, DateTime.UtcNow.AddDays(3), owner);
-            if (shape == "two parents")
+            var above = root;
+            if (shape == "deep")
+            {
+                above = await _caps.DelegateCapabilityAsync(root, owner, new[] { "read", "write" }, DateTime.UtcNow.AddDays(4), owner);
+                ancestors = [root.Id, above.Id];
+            }
+
+            bobsParent = parent = await _caps.DelegateCapabilityAsync(above,
+                shape is "one parent" or "deep" ? ControllerSet.FromValues([alice, bob]) : alice, new[] { "read" }, DateTime.UtcNow.AddDays(3), owner);
+            if (HasTwoParents(shape))
             {
                 bobsParent = CapabilityJson.Parse(CapabilityJson.Serialize(parent));
                 bobsParent.Controller = bob;
-                bobsParent.Proof = await SignAsync(bobsParent, owner, root.Id);
+                var genuine = await SignAsync(bobsParent, owner, root.Id);
+                bobsParent.Proof = shape == "two owners" ? ProofSet.FromValues([parent.Proof!.Primary, genuine]) : genuine;
             }
         }
 
         var leaf = await _caps.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(2), alice);
         leaf.Proof = ProofSet.FromValues(new[]
         {
-            leaf.Proof!.Primary, await SignAsync(leaf, bob, shape == "root" ? [root.Id] : [root.Id, bobsParent]),
+            leaf.Proof!.Primary, await SignAsync(leaf, bob, shape == "root" ? ancestors : [.. ancestors, bobsParent]),
         });
         return new Leaf(CapabilityJson.Parse(CapabilityJson.Serialize(leaf)), alice, bob, owner, holder);
     }
+
+    // Alice then controls nothing above Bob's proof, so the owner revokes.
+    private static bool HasTwoParents(string shape) => shape is "two parents" or "two owners";
 
     private Task<Proof> SignAsync(Capability capability, string signer, params object[] chain)
         => _signing.SignCapabilityAsync(capability, signer, Proof.CapabilityDelegationPurpose, chain);
@@ -83,6 +96,12 @@ public class RespelledProofRevocationTests
         {
             case "purpose": proof["proofPurpose"] = PurposeIri; break;
             case "root": chain[0] = new JsonObject { ["id"] = chain[0]!.DeepClone() }; break;
+            case "null first": chain.Insert(0, null); break;
+            case "null last": chain.Add(null); break;
+            case "parent action null": chain[^1]!["allowedAction"]!.AsArray().Add(null); break;
+            case "parent null first": Respell(chain[^1]!["proof"]!, "null first"); break;
+            case "parent null last": Respell(chain[^1]!["proof"]!, "null last"); break;
+            case "parent's second proof null": Respell(chain[^1]!["proof"]![1]!, "null last"); break;
             case "parent context": chain[^1]!.AsObject().Remove("@context"); break;
             case "parent purpose": chain[^1]!["proof"]!["proofPurpose"] = PurposeIri; break;
             case "parent root": Respell(chain[^1]!["proof"]!, "root"); break;
@@ -120,6 +139,12 @@ public class RespelledProofRevocationTests
                 data.Add("two parents", how, true, bobFirst);
             foreach (var how in new[] { "root", "parent context", "parent root", "parent method", "parent chain" })
                 data.Add("two parents", how, false, bobFirst);
+            foreach (var how in new[] { "null first", "null last" })
+            foreach (var shape in new[] { "root", "one parent", "two parents", "deep" })
+                data.Add(shape, how, true, bobFirst);
+            foreach (var how in new[] { "parent action null", "parent null first", "parent null last" })
+                data.Add("deep", how, true, bobFirst);
+            data.Add("two owners", "parent's second proof null", true, bobFirst);
         }
 
         return data;
@@ -138,7 +163,7 @@ public class RespelledProofRevocationTests
         (await OutcomeAsync(respelled)).Should().Be(VerificationOutcome.Valid);
         (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
         _log.Entries.Clear();
-        var revoker = shape == "two parents" ? leaf.Owner : leaf.Alice;
+        var revoker = HasTwoParents(shape) ? leaf.Owner : leaf.Alice;
 
         (await RevokeAsync(respelled, revoker)).Should().Be(isRecorded);
 
@@ -154,12 +179,40 @@ public class RespelledProofRevocationTests
         (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
     }
 
+    // Alice's copy of the parent allows every action, so the null does not stop her chain. Bob's restricts them.
+    [Theory(DisplayName = "A null among the capability's own actions does not hide a co-signer")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NullInTheCapabilitysOwnActions_DoesNotHideTheCoSigner(bool bobFirst)
+    {
+        string alice = _did.GenerateDidKey(), bob = _did.GenerateDidKey(), owner = _did.GenerateDidKey();
+        var root = _did.RegisterRoot(await _caps.CreateRootCapabilityAsync(new[] { owner }, "https://respelled.example/actions"));
+        var restricted = await _caps.DelegateCapabilityAsync(root, bob, new[] { "read" }, DateTime.UtcNow.AddDays(3), owner);
+        var open = CapabilityJson.Parse(CapabilityJson.Serialize(restricted));
+        (open.Controller, open.AllowedAction) = (alice, null);
+        open.Proof = await SignAsync(open, owner, root.Id);
+        var leaf = await _caps.DelegateCapabilityAsync(restricted, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(2), bob);
+        var bobs = leaf.Proof!.Primary;
+        var alices = await SignAsync(leaf, alice, root.Id, open);
+        leaf.Proof = ProofSet.FromValues(bobFirst ? [bobs, alices] : [alices, bobs]);
+        var bobOnly = CapabilityJson.Edit(leaf, json => json["proof"] = json["proof"]![bobFirst ? 0 : 1]!.DeepClone());
+        var presented = CapabilityJson.Edit(leaf, json => json["allowedAction"]!.AsArray().Add(null));
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
+        (await OutcomeAsync(bobOnly)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(presented, owner)).Should().BeTrue();
+
+        (await OutcomeAsync(bobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
     [Theory(DisplayName = "The same for a parent taken from a leaf that verifies")]
     [InlineData("root", "purpose", true)]
     [InlineData("root", "root", true)]
     [InlineData("one parent", "parent context", false)]
     [InlineData("one parent", "parent root", false)]
     [InlineData("one parent", "parent purpose", true)]
+    [InlineData("root", "null last", true)]
+    [InlineData("deep", "parent action null", true)]
     public async Task RespelledCoSignerOfAnEmbeddedParent_IsNotReportedAsRevoked(string shape, string how, bool isRecorded)
     {
         var parent = await CoSignedAsync(shape);
@@ -177,6 +230,7 @@ public class RespelledProofRevocationTests
     [Theory(DisplayName = "A respelled proof above the leaf does not hide that a chain is still alive")]
     [InlineData(null, true)]
     [InlineData("purpose", true)]
+    [InlineData("null last", true)]
     [InlineData("root", false)]
     public async Task RespelledProofAboveTheLeaf_IsNotReportedAsRevoked(string? how, bool isRecorded)
     {
@@ -248,6 +302,22 @@ public class RespelledProofRevocationTests
             });
             (await RevokeAsync(presented, revoker)).Should().BeTrue();
         }
+    }
+
+    // The id of the parent is signed, so no other spelling of this chain could name the right one.
+    [Fact(DisplayName = "A signed proof on a chain to another parent does not hold a revocation back")]
+    public async Task ChainToAnotherParent_DoesNotWithholdSuccess()
+    {
+        var leaf = await CoSignedAsync("two parents");
+        var other = await CoSignedAsync("one parent");
+        var stray = await SignAsync(leaf.Capability, _did.GenerateDidKey(), other.Capability.Proof!.Primary.CapabilityChain!);
+        var presented = CapabilityJson.Parse(CapabilityJson.Serialize(leaf.Capability));
+        presented.Proof = ProofSet.FromValues([stray, .. presented.Proof!.Values]);
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(presented, leaf.Owner)).Should().BeTrue();
+
+        Warnings.Should().BeEmpty();
     }
 
     [Fact(DisplayName = "Many unreadable proofs cost a bounded number of lookups and one Warning of bounded size")]

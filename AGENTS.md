@@ -56,10 +56,10 @@ Breaking one of these is a security defect, even when the tests pass.
   revocation of a delegated capability records the delegator of every proof on it that verifies on a chain the
   revoker may revoke, within the search limit. With one record, a holder could drop that signer's proof and present
   another's. The signed path never writes `Unscoped`.
-- **A revocation that returns `true` has stopped the capability**, whichever of the presented proofs a holder keeps and
-  however they are spelled. A proof that could not be checked, a genuine one that could not be read or a chain out of
-  the revoker's reach makes it `false`. A proof that can never verify does not, or junk could keep revocations from
-  succeeding.
+- **A revocation that returns `true` has stopped the capability**, whichever of the presented proofs a holder keeps,
+  also when it was respelled without breaking its signature. A proof that could not be checked, a genuine one that
+  could not be read or a chain out of the revoker's reach makes it `false`. A proof that can never verify does not, or
+  junk could keep revocations from succeeding.
 - **Caveats exist only through the opt-in profile.** A `Caveat` narrows and never authorizes; a resource-owned
   `ICaveatHandler` authorizes, last. No `IsSatisfied` callback, context property bag, unsigned parameters or
   capability-supplied URLs.

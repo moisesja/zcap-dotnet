@@ -2055,7 +2055,7 @@ public class VerificationService : IVerificationService
         }
 
         if (search is { ForRevocation: true })
-            embeddedParent = WithCompactPurposes(embeddedParent);
+            embeddedParent = AsSigned(embeddedParent);
 
         // Every entry before the embedded parent MUST be an ancestor id STRING — never an embedded
         // object (root and ancestors are by reference only), with no duplicates, and the immediate
@@ -3193,9 +3193,9 @@ public class VerificationService : IVerificationService
             // match left alive (#195). The first search follows the proofs that verification follows, so it
             // finds every chain this verifier could accept. A second one adds the chains that only a proof's
             // own `expires` keeps it from accepting: a verifier with a slower clock may not agree.
-            // A delegation proof that verification passes over because of how it writes its purpose is followed too:
-            // the holder may have a copy that writes it as the compact term.
-            capability = WithCompactPurposes(capability);
+            // A holder can write what was signed in a way that makes verification refuse a chain or pass over a proof,
+            // and keep the copy that verifies. Both walks read it as signed.
+            capability = AsSigned(capability);
             (List<Capability> Chain, Proof LeafProof)? firstGranted = null;
             var live = new ChainSearch { Controllers = new() };
             await RecordChainsAsync(live, applyProofExpiry: true);
@@ -3351,8 +3351,9 @@ public class VerificationService : IVerificationService
             }
 
             // The other proofs on a chain that cannot be read in this copy. If the signature verifies, the signer made
-            // the same statements in a form that may be readable, and the holder may have that copy. If it does not
-            // verify, these are not the signer's statements in any form.
+            // the same statements in a form that may be readable, and the holder may have that copy. If it does not,
+            // nothing in this copy ties the proof to its signer. A holder gains no more by that than by leaving the
+            // proof out, which no revocation can see either.
             async Task CheckUnreadAsync()
             {
                 var checks = 0;
@@ -3397,14 +3398,21 @@ public class VerificationService : IVerificationService
         }
     }
 
-    /// <summary><paramref name="capability"/> with <see cref="ProofSet.WithCompactPurposes"/>; the same instance when nothing changes.</summary>
-    private static Capability WithCompactPurposes(Capability capability)
+    /// <summary>
+    /// <paramref name="capability"/> written the way verification reads it, without changing what is signed; the same
+    /// instance when nothing changes. RDFC drops a null in <c>allowedAction</c>, but attenuation would refuse it as an
+    /// action that the parent does not allow. For the proofs see <see cref="ProofSet.AsSigned"/>.
+    /// </summary>
+    private static Capability AsSigned(Capability capability)
     {
-        var proofs = capability.Proof?.WithCompactPurposes();
-        if (ReferenceEquals(proofs, capability.Proof))
+        var proofs = capability.Proof?.AsSigned();
+        var hasNullAction = capability.AllowedAction?.Any(action => action is null) == true;
+        if (ReferenceEquals(proofs, capability.Proof) && !hasNullAction)
             return capability;
         var copy = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
         copy.Proof = proofs;
+        if (hasNullAction)
+            copy.AllowedAction = capability.AllowedAction!.Where(action => action is not null).ToArray();
         return copy;
     }
 

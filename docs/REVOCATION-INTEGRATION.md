@@ -102,8 +102,9 @@ status does not tell these cases apart; the log does.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
 verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of
-account. The valid chains are recorded in any case. If the delegator of an expired proof cannot be reached any more,
-send the copy trimmed to the valid proofs: that returns `true`.
+account. Expired proofs never keep a valid chain from being recorded. If the delegator of an expired chain cannot be
+reached any more, send the copy without the proofs that lead to it, also when the date that has passed is on a parent's
+proof. That returns `true` if the signer may revoke every chain that is left.
 
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
 A parent with a controller that cannot be asked is the exception: its document might list the signer. That

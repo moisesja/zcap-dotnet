@@ -183,8 +183,8 @@ delegating from a delegated capability that has none.
   - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,
     and its key is no longer looked up.
   - A signature covers what a proof states, not how the JSON spells it. A holder could respell a co-signer's
-    proof so that verification passed over it, and the revocation left that co-signer out. Such a proof is now
-    recorded, or, when its chain cannot be read, makes the answer false.
+    proof so that verification passed over it, and the revocation left that co-signer out. While the signature
+    still verifies, such a proof is now recorded or, when its chain cannot be read, makes the answer false.
 
   [What to do about a false or `403`](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete).
 - **Revoking again succeeds (#195).** A new request to revoke what is already revoked returned false. It now

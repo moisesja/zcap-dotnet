@@ -93,25 +93,31 @@ public sealed class ProofSet
         _values.Where(p => string.Equals(p.ProofPurpose, CapabilityDelegationPurpose, StringComparison.Ordinal));
 
     /// <summary>
-    /// This set with <c>capabilityDelegation</c> on the proofs that write their purpose as the IRI that term stands
-    /// for; the same instance when there are none. RDFC signs the same statement either way, so a holder can respell a
-    /// co-signer's proof like this, and <see cref="DelegationProofs"/> then passes over it (#195). No supported context
-    /// defines a prefix or another term for the IRI. These proofs come last, so that they cannot use up a search limit
-    /// before the ones that verification follows.
+    /// This set with every proof written the way verification reads it; the same instance when nothing changes. RDFC
+    /// drops a null in an array, and signs the same statement for a purpose written as <c>capabilityDelegation</c> or
+    /// as the IRI that term stands for. So a holder can respell a co-signer's proof, and verification then refuses its
+    /// chain or passes over it (#195). No supported context defines a prefix or another term for the IRI. These proofs
+    /// come last, so that they cannot use up a search limit before the ones that verification accepts.
     /// </summary>
-    internal ProofSet WithCompactPurposes()
+    internal ProofSet AsSigned()
     {
         if (!_values.Any(IsRespelled))
             return this;
-        return new ProofSet([.. _values.Where(p => !IsRespelled(p)), .. _values.Where(IsRespelled).Select(Compact)], isArrayForm: true);
+        return new ProofSet([.. _values.Where(p => !IsRespelled(p)), .. _values.Where(IsRespelled).Select(Respell)], isArrayForm: true);
 
-        static bool IsRespelled(Proof proof) => string.Equals(proof.ProofPurpose, CapabilityDelegationIri, StringComparison.Ordinal);
+        static bool HasPurposeIri(Proof proof) => string.Equals(proof.ProofPurpose, CapabilityDelegationIri, StringComparison.Ordinal);
 
-        static Proof Compact(Proof proof)
+        static bool IsNull(object? entry) => entry is null or JsonElement { ValueKind: JsonValueKind.Null };
+
+        static bool IsRespelled(Proof proof) => HasPurposeIri(proof) || proof.CapabilityChain?.Any(IsNull) == true;
+
+        static Proof Respell(Proof proof)
         {
             var typeInfo = ZcapJsonOptions.TypeInfo<Proof>();
             var copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToElement(proof, typeInfo), typeInfo)!;
-            copy.ProofPurpose = CapabilityDelegationPurpose;
+            if (HasPurposeIri(copy))
+                copy.ProofPurpose = CapabilityDelegationPurpose;
+            copy.CapabilityChain = copy.CapabilityChain?.Where(entry => !IsNull(entry)).ToArray();
             return copy;
         }
     }
