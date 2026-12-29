@@ -65,8 +65,8 @@ public class JcsTests
     // ─── NetCid's node overload ───────────────────────────────────────────────
 
     /// <summary>
-    /// Expected values: the internal helper ZcapLd used up to 6.0.1 and the NetCid 1.6.0 overload 6.0.0
-    /// called, which agree on every row. They were not taken from the NetCid version under test.
+    /// Expected values: the internal helper ZcapLd 6.0.1 used and the NetCid 1.6.0 overload 6.0.0 called,
+    /// which agree on every row. They were not taken from the NetCid version under test.
     /// </summary>
     public static IEnumerable<object?[]> PinnedNodes()
     {
@@ -213,9 +213,10 @@ public class JcsTests
     }
 
     [Fact]
-    public void CaveatCodec_Write_ReparsesACaseInsensitiveParameter()
+    public void CaveatMetadata_SerializesACaseInsensitiveParameterToACaseSensitiveNode()
     {
-        // Neither the application's node options nor its serializer context's reach the canonicalizer.
+        // Write serializes a caveat with this metadata. Neither the application's node options nor its
+        // serializer context's carry over, so the node can be enumerated.
         var context = new JsonSerializerOptions { PropertyNameCaseInsensitive = true, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
         foreach (var registry in new[]
                  {

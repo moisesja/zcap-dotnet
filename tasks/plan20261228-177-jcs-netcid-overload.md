@@ -49,14 +49,17 @@ Where both throw, the type can differ: NetCid reports `JcsFormatException` for c
   `CaveatTypeRegistration`, `RevocationScope` and `VerificationService.CanonicalForComparison`.
 - [x] Update `architecture.md` and the `[7.0.0]` section of `CHANGELOG.md`.
 - [x] Full verification, below.
-- [ ] Red team, then the PR.
+- [x] Red team, below.
+- [ ] PR (covered by the owner's request).
 
 ## Results (2026-12-28, macOS arm64, SDK 10.0.405)
 
 - [x] New refusal tests: 7 of 7 fail against the helper and pass on the branch. Every pinned value passes on both.
-- [x] Mutation checks: case-insensitive strict caveat options fail only `CaveatCodec_Write_ReparsesACaseInsensitiveParameter`,
-  and a `GrantKey` that substitutes surrogates fails only `CaveatCodec_GrantKey_RejectsAnUnpairedSurrogate`.
-- [x] Build: 0 warnings. Tests: 1,006 of 1,006 (917 Core, 89 ASP.NET).
+- [x] Mutation checks: case-insensitive strict caveat options fail only
+  `CaveatMetadata_SerializesACaseInsensitiveParameterToACaseSensitiveNode`, a `GrantKey` that substitutes surrogates
+  fails only `CaveatCodec_GrantKey_RejectsAnUnpairedSurrogate`, and dropping the 16 MiB comparison limit fails only
+  `CapabilityOverOneMebibyte_StillVerifies`.
+- [x] Build: 0 warnings. Tests: 1,007 of 1,007 (918 Core, 89 ASP.NET).
 - [x] The four callers on 600,018 generated cases: identical output on the base and the branch, exceptions included.
 - [x] Native AOT: the sample passes 18 of 18 and the file-based app 12 of 12, with no IL warnings from ZcapLd,
   DataProofsDotnet or NetCid.
@@ -64,3 +67,19 @@ Where both throw, the type can differ: NetCid reports `JcsFormatException` for c
 - [x] Interop after a clean `npm ci`: 12 + 118 checks. `ZcapLd.Interop.Tests`: 1 of 1.
 
 Not tested here: Linux and Windows. CI covers Linux.
+
+## Red team (2026-12-28)
+
+One fresh agent reviewed the first commit against the base. It found no regression: bytes, accept or refuse,
+`VerificationOutcome` and exception types agree in every probe, including revocation stores and caveat budgets shared
+between the two builds. What it found in this change, all reproduced and fixed:
+
+- [x] **The 16 MiB comparison limit had no test.** Dropping the argument on the `CanonicalForComparison` line left every
+  test green, on the base too, while a valid 1.35 MB chain became `CouldNotVerify`. Added
+  `CapabilityOverOneMebibyte_StillVerifies`.
+- [x] **One test name claimed too much.** It checked the caveat metadata, not what `CaveatCodec.Write` passes on. Renamed
+  to `CaveatMetadata_SerializesACaseInsensitiveParameterToACaseSensitiveNode`.
+- [x] **Two imprecise sentences.** The changelog left out that the names must have been parsed case-insensitively, and a
+  test comment said the helper was used "up to 6.0.1" when only 6.0.1 had it.
+
+Observations outside this change went to the owner.
