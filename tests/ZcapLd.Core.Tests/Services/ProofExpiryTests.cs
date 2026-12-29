@@ -848,6 +848,23 @@ public class ProofExpiryTests
             "a verifier with a slower clock, or a 6.x one sharing the store, still accepts that proof");
     }
 
+    [Fact(DisplayName = "An expired co-signer past the search limit is recorded too")]
+    public async Task Revocation_RecordsAnExpiredCoSigner_PastTheLimit()
+    {
+        var (link, expiring, other, _) = await CoSignedAsync("-5", expiringFirst: false);
+        var (valid, lapsed) = (link.Proof!.Values[0], link.Proof.Values[1]);
+        var junk = Wire(link).Proof!.Values[0];
+        junk.ProofValue = "z" + new string('1', 64);
+        link.Proof = ProofSet.FromValues(
+            Enumerable.Repeat(junk, VerificationService.MaxChainCandidates).Prepend(valid).Append(lapsed).ToArray());
+        var verifier = Verifier();
+
+        (await verifier.RevokeCapabilityAsync(Wire(link), await _signing.SignRevocationAsync(link.Id, other, link.InvocationTarget)))
+            .Should().BeTrue();
+
+        (await verifier.IsCapabilityRevokedAsync(link.Id, RevocationScope.Delegated(expiring))).Should().BeTrue();
+    }
+
     [Theory(DisplayName = "A delegation whose proof has expired or is malformed can still be revoked")]
     [InlineData("-5")]
     [InlineData(Garbage)]

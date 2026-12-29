@@ -2915,8 +2915,8 @@ public class VerificationService : IVerificationService
     /// may revoke — i.e. on which it controls the capability or any ancestor — and whether they cover every
     /// chain this verifier could still accept (#195). Authority is judged per chain: controlling a link of
     /// one never revokes another. Cryptographically verifies a chain before trusting any controller fields;
-    /// a forged or invalid chain yields no grant. A root is authorized against the trusted root (explicit or resolved), never the
-    /// caller's copy, and an explicit root admits only itself as a revocable root.
+    /// a forged or invalid chain yields no grant. A root is authorized against the trusted root (explicit or
+    /// resolved), never the caller's copy, and an explicit root admits only itself as a revocable root.
     /// <paramref name="verificationMethod"/> is the authenticated proof verification method (or a
     /// bare DID); authentication is performed by the caller.
     /// </summary>
@@ -3043,7 +3043,8 @@ public class VerificationService : IVerificationService
                 {
                     // The last candidate could not be built, which says nothing about the others, or a fault
                     // ended the search: what was granted stands, but the rest is unknown.
-                    LogFailedClosed(ex, "A chain of {CapabilityId} could not be examined for revocation", capability.Id);
+                    LogFailedClosed(ex,
+                        "AuthorizeRevocationAsync could not examine a chain of capability {CapabilityId}", capability.Id);
                     search.Inconclusive |= ex is not CapabilityValidationException;
                 }
             }
