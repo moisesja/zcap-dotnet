@@ -54,7 +54,10 @@ provably invalid authority. Denials are logged at Debug; unexpected faults at Wa
 A resolver that also supplies relationship/root resolution is detected automatically; an
 explicit relationship resolver passed to the constructor or registered in DI takes precedence.
 The composite routes relationship checks by the controller's DID, never by the verification
-method's DID, and never infers authority from successful key resolution.
+method's DID, and never infers authority from successful key resolution. An unregistered
+method reports `methodNotSupported`, which any caller can cause, so it logs at Debug. A
+key-only or faulting adapter reports `internalError`, which only the operator can fix, so it
+logs at Warning. Only cancellation requested through the caller's token propagates.
 No verification path fetches delegated ancestors by their IDs: they travel in the
 embedded chain. Root resolution is an explicit trust boundary.
 
@@ -80,7 +83,8 @@ could otherwise hide a signed `allowedAction` or `expires` from the model. Under
 type names outside caveat entries are refused too. A revocation's `revocationMetadata` is a JSON
 literal, so its member names are not checked.
 Contexts on capabilities/proofs must be zcap/v1, a supported proof suite or a registered caveat
-context; inline aliases and unrelated vocabularies are refused.
+context; inline aliases and unrelated vocabularies are refused. A proof may not carry `@context`
+at all, typed or as wire JSON: it is canonicalized under the document's, so its own is never signed.
 Generated proofs pass the same profile gate before signing. Standalone proof verification applies the
 guard before its proofless-root shortcut. Envelope invocation checks its separate
 capability argument, body capability and proof capability independently. Signed revocation
@@ -108,16 +112,25 @@ that routing and URL normalization agree with the authenticated target.
    handlers after it, in ordinal type order, releasing earlier ones on a denial.
 
 Ids used as keys (capability, chain, invocation, document and revocation-request ids) must be
-absolute IRIs in `Uri.AbsoluteUri` form, because RDFC signs only the normalized IRI. Envelope
-invocations and signed revocations are canonicalized under zcap/v1 plus the suite context so
-`created` is signed. A proof set can name several chains, for example two representations of the
+absolute IRIs in `Uri.AbsoluteUri` form, because RDFC signs only the normalized IRI and drops one
+it considers malformed. `CanonicalIri` decides whether an id (`IsCanonical`) or a target
+(`IsSignedTarget`) is signed as written by canonicalizing the IRI itself. Do not predict the signed
+form from `System.Uri`; dotNetRDF also rewrites IRIs .NET leaves alone. Controllers and verification
+methods need only be well formed (`IsBindable`), so that RDFC keeps them. The rules are listed in
+[the caveat profile](docs/CAVEAT-PROFILE.md#identifiers) and apply in every profile.
+
+Envelope invocations and signed revocations have no `@context` of their own. They are canonicalized
+under zcap/v1 plus the suite context so `created` and `proofPurpose` are signed, and revocations also
+under `urn:zcap-dotnet:revocation-context:v1`, which defines their purpose, reason and metadata.
+A proof set can name several chains, for example two representations of the
 same parent. The chain walk tries each one, depth first and at most 16, and verifies every link only
 with the delegation proof whose chain named its parent. The first chain that verifies is used for
 caveats, root pinning and revocation sweeps.
 
 `LegacyProofCrypto` delegates to DataProofs' Ed25519Signature2020 and
 EcdsaSecp256r1Signature2019 suites. `ZcapSuiteCatalog` binds proof type, key type and
-context. `ProofSigningPayloadBuilder` supplies clone helpers and the test oracle.
+context; it is a closed list, not a plugin registry. `ProofSigningPayloadBuilder` supplies
+clone helpers and the test oracle.
 Signing bytes remain `SHA-256(RDFC(proofOptions)) || SHA-256(RDFC(document))`.
 `RdfcContextDocumentLoader` serves embedded contexts offline; `ZcapJsonOptions`
 provides consistent serialization and rejects duplicate JSON properties (see
@@ -129,7 +142,10 @@ suite context, so the signed N-Quads do not depend on it. The loader derives its
 from `ZcapSuiteCatalog`, which also drives the caveat reserved terms, and a test loads every
 catalog context. The
 DataProofs legacy suites are constructed with `LegacyVariantVerification.ConstructedVariantOnly`, so a
-JCS-variant proof of the same type does not verify; a test pins the refusal.
+JCS-variant proof of the same type does not verify; a test pins the refusal. DataProofs also
+refuses undefined terms and dropped or respelled IRIs, and compares the proof members it models with
+the signed N-Quads. zcap's own checks run first and report a specific outcome, so do not remove one
+because DataProofs would also refuse the input.
 
 The DI verifier requires expected action/targets and can pin root IDs. It validates
 the application context before trusting the proof so invocation fields cannot be
@@ -156,6 +172,10 @@ Library code resolves metadata through `ZcapJsonOptions.TypeInfo<T>()`, never th
 `ZcapJsonContext.Default.X`: those properties bind to the context's own options, whose default
 encoder escapes `+<>&'` and would change the signed bytes. The generator cannot express the encoder,
 so it lives on the options.
+
+Timestamps such as `created` and `expires` are stored as the strings that were on the wire, with a parsed
+accessor beside them. Reformatting one through a `DateTime` and a converter would change the signed
+bytes, and a round trip through this library alone would not show it.
 
 Two union members keep their `object` types and gain converters: `ContextJsonConverter`
 (`Capability.Context`) and `CapabilityChainJsonConverter` (`Proof.CapabilityChain`), both over
@@ -196,12 +216,18 @@ type goes into `ZcapJsonContext` (or the AspNetCore context) and into the byte-i
 ## Time, revocation and replay
 
 Delegated capabilities expire. The optional `EnforceMaxDelegationExpiration`
-policy bounds each retained link's future expiration. Delegation `created` must
-be parseable when present and cannot exceed allowed clock skew; requiring it is
-optional. Invocation/revocation `created` additionally has a lower freshness bound
-based on the nonce window. Revocation authorization intentionally exempts applicable
-expiration-ceiling/created policies so removing authority remains possible; it does
+policy bounds each retained link's future expiration (three months by default). Delegation
+`created` must be parseable when present and cannot exceed allowed clock skew (one minute by
+default); requiring it is optional. It has no lower bound, because a capability delegated months
+ago is valid until it expires. Invocation/revocation `created` is required and also has a lower
+freshness bound, the nonce window, which applies even with `NullNonceStore`. The outcomes are
+separate: `InvalidProofTime` for a delegation's `created`, `StaleProof` for an invocation's, and
+`Expired` for the capability's own `expires`. A timestamp without an offset is read as UTC.
+
+Revocation authorization intentionally exempts the expiration ceiling, a missing `expires` and
+the delegation-`created` checks so removing authority remains possible; it does
 not exempt unsupported caveats (caveat integrity stays required; caveat policy is skipped).
+A chain that is past its expiry or already revoked cannot authorize a new revocation record.
 Revoking a root authorizes against the trusted root
 (explicit or resolved), never the request's copy: a root-only chain has no delegation
 proof, so the caller's `controller` is never consulted. Whether an id is a root is decided
@@ -214,7 +240,7 @@ delegator that signed the capability; see [Revocation scope](#revocation-scope).
 
 ASP.NET registers `AddZcapServices`, custom signer/resolver/root/nonce/revocation
 implementations, and `MapZcapRevocationEndpoints`. The revoke POST authenticates a
-signed request and caps its body. There is no status GET: the specification and the
+signed request and caps its body at 1 MB. There is no status GET: the specification and the
 reference stack define only the POST, and a scoped record has no bare-id status. The
 endpoint addresses a capability as `{prefix}/{encodeURIComponent(id)}` and
 recovers the id from the raw request target, decoded exactly once; ASP.NET Core's route

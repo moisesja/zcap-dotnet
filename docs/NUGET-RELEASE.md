@@ -37,6 +37,8 @@ Both run on push/PR with path filters and can be run manually.
 
 ## Release Workflows
 
+Release `ZcapLd.Core` first and wait until nuget.org lists it, because `ZcapLd.AspNetCore` depends on it.
+
 Each workflow builds, tests and packs in one job and publishes in a second. Only the publish job
 has `id-token: write`, and it runs no repository or dependency code, because that permission covers
 every step in a job. Keep it that way.
@@ -82,6 +84,17 @@ dotnet pack src/ZcapLd.Core/ZcapLd.Core.csproj -c Release --no-build
 dotnet pack src/ZcapLd.AspNetCore/ZcapLd.AspNetCore.csproj -c Release --no-build
 ```
 
+## After Publishing
+
+For each package:
+
+1. Read the publish job's log and confirm `Your package was pushed`. `--skip-duplicate` lets the
+   job succeed when nothing was uploaded.
+2. Restore it from nuget.org into an ordinary `net10.0` console project and run a delegate, invoke
+   and verify round trip. Point `NUGET_PACKAGES` at an empty directory, otherwise a locally packed
+   copy can satisfy the restore. A file-based app (`dotnet run app.cs`) disables reflection-based
+   JSON by default, so it does not stand in for an ordinary project.
+
 ## Versioning Strategy
 
 - `ZcapLd.Core` and `ZcapLd.AspNetCore` are version-synchronized via `ZcapLdVersion`
@@ -98,7 +111,8 @@ dotnet pack src/ZcapLd.AspNetCore/ZcapLd.AspNetCore.csproj -c Release --no-build
 
 - `NuGet login (Trusted Publishing)` fails: check the policy's owner, repository and workflow file
   name on nuget.org. Nothing has been uploaded at that point, so the job can be rerun once fixed.
-- `skip duplicate` on push is non-fatal when retrying the same version.
+- `skip duplicate` on push is non-fatal when retrying the same version. A published version number
+  cannot be reused; if the upload did happen, release a new version.
 - Inspect package integrity with:
 
 ```bash
