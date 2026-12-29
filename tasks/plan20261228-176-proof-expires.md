@@ -39,33 +39,60 @@ Not included: the loose `ZcapTimestamps` parser, and null members on the capabil
 - [x] Each guard removed in turn, to see its test fail
 - [x] Red-team pass
 - [x] Rebased on #175: one null rule in `CheckProofMember`, shared by typed and wire proofs
-- [ ] Everything run again, a second red-team pass over the final code, PR
+- [x] Rebased on #179: `Revoked`, then `CouldNotVerify`, then the last failure; tests for each interaction
+- [x] Everything run again, and a new red-team agent in two rounds, before and after the rebase on #179
+- [ ] PR
 
 ## Results
 
 | Check | Result |
 |---|---|
-| New tests on the base | 61 of the first 82 cases failed; the rest are controls or were already refused |
-| `dotnet build` / `dotnet test ZcapLd.sln` | No warnings; 994 Core and 89 ASP.NET tests pass |
+| New tests on the base (3ce76b2) | 87 of the first 172 cases fail; the rest are controls or were already refused |
+| `dotnet build` / `dotnet test ZcapLd.sln` | No warnings; 1371 Core and 89 ASP.NET tests pass |
 | `ZcapLd.Interop.Tests`, `run-interop.sh` | 1 test; 12 + 118 checks pass |
 | Examples, demo walkthrough, file-based app | 18 checks, exit 0, 12 checks |
 | Native AOT sample (osx-arm64) | 18 checks; no IL warnings from ZcapLd, DataProofs or NetCid |
-| 14 guards removed or altered, one at a time | Each makes at least one new test fail |
+| 21 guards removed or altered, one at a time | Each makes at least one new test fail |
 
-**Red-team pass.** One agent, with probes on the branch and on the base. It found no way to authorize something
-that should be refused.
+**First red-team pass.** One agent, with probes on the branch and on the base. It found no way to authorize
+something that should be refused.
 
 1. *Regression, fixed.* Every chain under an expired proof counted toward the 16-chain search limit, so 16 lapsed
    proofs hid a valid one that 6.0.1 accepted. The search no longer follows a proof past its own `expires` while its
    set has a live one. Revocation still follows all of them. A denial now also names the live proof's reason, such
-   as `Revoked`, in either proof order. What remains: when only the embedded parents' proofs expire, a child
-   re-signed over seven or more renewed copies still reaches the limit.
+   as `Revoked`, in either proof order. The second pass showed that this was not enough.
 2. *Follows from decision E, documented.* If a delegator reissues a parent under the same id without one of its
    controllers, that controller can still revoke a child of the new copy after the old copy's proof expired. Same
    result on the base. It needs two different documents with one id.
 3. *Moved to #195.* A revocation request that presents a lapsed chain before a live one is recorded on the lapsed
    one only. On the base, one chain also survived when a capability verified on two. #195 fixes both, with its own
    plan and PR; until it merges, `architecture.md` describes the limit.
+
+**Second red-team pass**, by a new agent. Again nothing was authorized that should be refused.
+
+Round one, after the rebase on #175:
+
+1. *Regression, fixed.* A junk proof whose `expires` is not valid UTF-8 made the chain search throw, so it vetoed a
+   valid proof. Such text now counts as malformed.
+2. *Regression, fixed.* Two copies of a parent and one expired proof were enough to reach the 16-chain limit and hide
+   the renewed copy. A link whose proofs have all lapsed is no longer followed and does not count.
+3. *Fixed.* The date was read only before the key lookups, so a slow DID host could carry a call past it. It is now
+   read again after them.
+4. *Not a regression, reported for #195.* Expired proofs still count when revoking, so they can stop the live chain's
+   controller from revoking the full copy. The revocation returns false. One expired proof is enough when the links
+   below it are co-signed. Revoking a copy trimmed to the live chain works.
+
+Round two, after the rebase on #179 and these fixes. 2,000 random proof sets gave the outcome that the documented
+order predicts.
+
+1. *Regression, fixed.* Checking an id canonicalizes it, and lapsed chains no longer count, so 1,500 junk proofs
+   cost 2.3 s where the limit used to stop them after 67 ms. The chain search no longer checks the ids that a chain
+   lists; it already checks each link's own id, and a complete chain lists no others. Now 85 ms. The root's id is
+   still checked before the resolver sees it.
+2. *Documented.* The date is last read after the last delegator is resolved. It can still pass while the revocation
+   store, the invoker's DID or a caveat handler answers, exactly like the capability's own `expires`.
+3. *Accepted.* If 15 proofs of one set lapse while the search is running, they still count. The same document verifies
+   a moment later.
 
 **Difference from decision D.** A non-string `expires` on a proof inside a wire-JSON parent fails that candidate
 only, not the whole capability. It still never verifies.

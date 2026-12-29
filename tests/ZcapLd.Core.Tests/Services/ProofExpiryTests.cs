@@ -423,6 +423,41 @@ public class ProofExpiryTests
         (await Verifier().VerifyCapabilityChainDetailedAsync(third)).Outcome.Should().Be(VerificationOutcome.Valid);
     }
 
+    [Fact(DisplayName = "The root id that a chain lists is checked before the root resolver is asked for it")]
+    public async Task RespelledRootId_IsNotSentToTheResolver()
+    {
+        const string respelled = "HTTPS://proof-expiry.example/root";
+        var (_, parent, _, _) = await LinkAsync();
+        var child = await _caps.DelegateCapabilityAsync(parent, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1));
+        var altered = CapabilityJson.Edit(child, node =>
+        {
+            var chain = node["proof"]!["capabilityChain"]!.AsArray();
+            chain[0] = respelled;
+            chain[1]!["parentCapability"] = respelled;
+            chain[1]!["proof"]!["capabilityChain"]![0] = respelled;
+        });
+        var roots = new RecordingRootResolver(_did);
+        var verifier = new VerificationService(_did, new RevocationService(new InMemoryRevocationStore()),
+            new InMemoryNonceStore(), relationshipResolver: _did, rootResolver: roots);
+
+        (await verifier.VerifyCapabilityChainDetailedAsync(altered)).IsValid.Should().BeFalse();
+        roots.Asked.Should().BeEmpty();
+
+        (await verifier.VerifyCapabilityChainDetailedAsync(child)).Outcome.Should().Be(VerificationOutcome.Valid);
+        roots.Asked.Should().NotBeEmpty();
+    }
+
+    private sealed class RecordingRootResolver(IRootCapabilityResolver inner) : IRootCapabilityResolver
+    {
+        public List<string> Asked { get; } = [];
+
+        public Task<Capability?> ResolveRootAsync(string rootCapabilityId)
+        {
+            Asked.Add(rootCapabilityId);
+            return inner.ResolveRootAsync(rootCapabilityId);
+        }
+    }
+
     // System.Text.Json accepts these bytes when it parses, and throws when the string is read.
     [Theory(DisplayName = "A junk proof whose expires is not valid UTF-8 does not veto a valid one")]
     [InlineData(true)]

@@ -285,7 +285,7 @@ delegation-`created` checks and a delegation proof's own `expires` so removing a
 possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
 skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a
 slower clock, or a 6.x one that shares the store, still accepts that proof. Revocation therefore
-follows expired proofs, and they count toward its 16 chains (#195). The revocation request's own
+follows expired proofs, and they count toward its 16 chains. The revocation request's own
 `expires` is enforced.
 A chain that is past a capability's own `expires`, or already revoked, cannot authorize a new
 revocation record.
