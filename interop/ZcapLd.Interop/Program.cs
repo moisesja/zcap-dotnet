@@ -21,8 +21,7 @@ using ZcapLd.Interop;
 //   verify-invocation <securedDocFile> <rootFile> [expectedAction] [expectedTarget] [allowTargetAttenuation]
 //       verify a capabilityInvocation proof; the defaults are "read" and the target below
 //
-// The verify commands print PASS and exit 0, or print FAIL with the VerificationOutcome and exit 1. Wrong
-// usage exits 2.
+// interop/README.md describes the answers and exit codes.
 //
 // Scope: delegation proofs and Data Integrity invocation proofs, with Ed25519Signature2020 and RDFC-1.0.
 
@@ -43,6 +42,11 @@ try
     switch (args[0])
     {
         case "gen-profile":
+            if (args.Length != 4)
+            {
+                Console.Error.WriteLine("Usage: ZcapLd.Interop gen-profile <directory> <baseTarget> <target>");
+                return 2;
+            }
             return await GenerateProfileAsync(args[1], args[2], args[3]);
 
         case "gen":
@@ -62,12 +66,12 @@ try
             return await GenerateMultiAsync(args[1], args[2], args[3]);
 
         case "verify":
-            if (args.Length is < 3 or > 4)
+            if (args.Length is < 3 or > 4 || !TryReadFlag(args, 3, out var attenuateDelegation))
             {
                 Console.Error.WriteLine("Usage: ZcapLd.Interop verify <delegatedFile> <rootFile> [allowTargetAttenuation]");
                 return 2;
             }
-            return await VerifyAsync(args[1], args[2], args.Length > 3 && bool.Parse(args[3]));
+            return await VerifyAsync(args[1], args[2], attenuateDelegation);
 
         case "gen-invocation":
             if (args.Length != 2)
@@ -78,7 +82,7 @@ try
             return await GenerateInvocationAsync(args[1]);
 
         case "verify-invocation":
-            if (args.Length is < 3 or > 6)
+            if (args.Length is < 3 or > 6 || !TryReadFlag(args, 5, out var attenuateInvocation))
             {
                 Console.Error.WriteLine("Usage: ZcapLd.Interop verify-invocation <securedDocFile> <rootFile> [expectedAction] [expectedTarget] [allowTargetAttenuation]");
                 return 2;
@@ -86,7 +90,7 @@ try
             return await VerifyInvocationAsync(
                 args[1], args[2],
                 args.Length > 3 ? args[3] : "read",
-                args.Length > 4 ? args[4] : Target, args.Length > 5 && bool.Parse(args[5]));
+                args.Length > 4 ? args[4] : Target, attenuateInvocation);
 
         default:
             Console.Error.WriteLine($"Unknown command: {args[0]}");
@@ -95,9 +99,31 @@ try
 }
 catch (Exception ex)
 {
-    Console.WriteLine("FAIL");
+    Console.WriteLine("ERROR");
     Console.WriteLine($"{ex.GetType().Name}: {ex.Message}");
-    return 1;
+    return 2;
+}
+
+// Reads the optional true/false argument at index, false when it is absent.
+static bool TryReadFlag(string[] args, int index, out bool value)
+{
+    value = false;
+    return args.Length <= index || bool.TryParse(args[index], out value);
+}
+
+// CouldNotVerify means a fault, not an answer, so it is never reported as a refusal.
+static int Report(VerificationResult result)
+{
+    if (result.IsValid)
+    {
+        Console.WriteLine("PASS");
+        return 0;
+    }
+
+    var fault = result.Outcome == VerificationOutcome.CouldNotVerify;
+    Console.WriteLine(fault ? "ERROR" : "FAIL");
+    Console.WriteLine($"{result.Outcome}: {result.Message}");
+    return fault ? 2 : 1;
 }
 
 async Task<int> GenerateAsync(string rootOut, string delegatedOut)
@@ -174,15 +200,7 @@ async Task<int> VerifyAsync(string delegatedFile, string rootFile, bool allowTar
 
     var result = await verifier.VerifyCapabilityChainDetailedAsync(delegated);
 
-    if (result.IsValid)
-    {
-        Console.WriteLine("PASS");
-        return 0;
-    }
-
-    Console.WriteLine("FAIL");
-    Console.WriteLine($"{result.Outcome}: {result.Message}");
-    return 1;
+    return Report(result);
 }
 
 async Task<int> GenerateInvocationAsync(string vectorsDir)
@@ -236,15 +254,7 @@ async Task<int> VerifyInvocationAsync(string securedDocFile, string rootFile, st
         secured, expectedAction, new[] { expectedTarget },
         expectedRootCapabilityIds: new[] { root.Id }, rootCapability: root);
 
-    if (result.IsValid)
-    {
-        Console.WriteLine("PASS");
-        return 0;
-    }
-
-    Console.WriteLine("FAIL");
-    Console.WriteLine($"{result.Outcome}: {result.Message}");
-    return 1;
+    return Report(result);
 }
 
 // Generate independently signed adversarial targets below the creation-time attenuation gate.

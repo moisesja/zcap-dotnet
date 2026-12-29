@@ -33,23 +33,22 @@ grn()  { printf '\033[32m%s\033[0m\n' "$1"; }
 PASS_COUNT=0
 FAIL_COUNT=0
 
-# How each verifier reports a signature that does not verify: the VerificationOutcome that the .NET CLI
-# prints, and the error message of the reference library.
-DOTNET_BAD_SIGNATURE='InvalidSignature:'
-JS_BAD_SIGNATURE='"message": "Invalid signature."'
-
 # expect <label> <want> <verify command...>
-# Runs the command and prints its output. With <want> = PASS it must exit 0. Otherwise it must exit 1 and
-# its output must contain <want>, the reason for the refusal: an exit code alone would also accept a crash
-# or a refusal by another check.
+# Runs the command, prints its output and checks the answer as interop/README.md describes it. <want> is PASS,
+# or the exact reason of a refusal. A fault is never the expected answer, whatever its message says.
 expect() {
-  local label="$1" want="$2" out code
+  local label="$1" want="$2" out code answer reason ok=no
   shift 2
   out="$("$@")"
   code=$?
   printf '%s\n' "$out"
-  if [[ "$want" == PASS && "$code" -eq 0 ]] ||
-     [[ "$want" != PASS && "$code" -eq 1 && "$out" == *"$want"* ]]; then
+  { read -r answer; read -r reason; } <<< "$out"
+  if [[ "$want" == PASS ]]; then
+    [[ "$code" -eq 0 && "$answer" == PASS ]] && ok=yes
+  else
+    [[ "$code" -eq 1 && "$answer" == FAIL && "$reason" == "$want" ]] && ok=yes
+  fi
+  if [[ "$ok" == yes ]]; then
     grn "  OK   $label  (expected $want)"
     PASS_COUNT=$((PASS_COUNT + 1))
   else
@@ -58,9 +57,38 @@ expect() {
   fi
 }
 
+# must_reject <fault> <want> <command...>
+# Self-test: the output of the command must contain <want>, and expect must still not take it for that answer.
+# The subshell keeps the counts.
+must_reject() {
+  local fault="$1" want="$2"
+  shift 2
+  if [[ "$("$@")" == *"$want"* ]] && ( expect "$fault" "$want" "$@" >/dev/null; [[ "$FAIL_COUNT" -eq 1 ]] ); then
+    grn "  OK   not taken for an answer: $fault"
+  else
+    red "self-test failed: $fault"
+    exit 1
+  fi
+}
+
+# tamper <jq filter> <in> <out>
+tamper() { jq "$1" "$2" > "$3" || { red "jq failed on $2"; exit 1; }; }
+
 dotnet_cli() { dotnet "$DLL" "$@"; }
 js_verify()  { ( cd "$JS" && node verify.mjs "$@" ); }
 js_invoke_verify() { ( cd "$JS" && node invoke-verify.mjs "$@" ); }
+
+DOTNET_BAD_DELEGATION='InvalidSignature: Delegation proof signature did not verify.'
+DOTNET_BAD_INVOCATION='InvalidSignature: Invocation proof signature did not verify.'
+JS_BAD_SIGNATURE='Invalid signature.'
+
+# Faults for the self-test. The first is what a .NET CLI that reported CouldNotVerify as a refusal would print.
+# The second goes through the reporting code of both JavaScript verifiers.
+dotnet_fault() { printf 'FAIL\nCouldNotVerify: %s\n' "$DOTNET_BAD_INVOCATION"; return 1; }
+js_fault() {
+  ( cd "$JS" && node --input-type=module -e "import {runVerifier} from './lib.mjs';
+      await runVerifier(() => { throw new Error('$JS_BAD_SIGNATURE'); });" )
+}
 
 cyan "== Setup =="
 echo "-- building .NET harness (Release) --"
@@ -71,7 +99,13 @@ if [[ ! -d "$JS/node_modules" ]]; then
   ( cd "$JS" && npm ci ) || { red "npm ci failed"; exit 1; }
 fi
 
+cyan "== Self-test: a fault is not an answer =="
+must_reject ".NET fault whose message names the expected reason" "$DOTNET_BAD_INVOCATION" dotnet_fault
+must_reject "JS error thrown with the expected reason" "$JS_BAD_SIGNATURE" js_fault
+must_reject "exit code 0 without an answer" PASS echo "no PASS"
+
 cyan "== Generate fresh vectors (both stacks) =="
+rm -f "$VEC"/dotnet-*.json "$VEC"/js-*.json   # a generator that wrote nothing must not leave old files to verify
 dotnet_cli gen "$VEC/dotnet-root.json" "$VEC/dotnet-delegated.json" || { red "dotnet gen failed"; exit 1; }
 dotnet_cli gen-multi "$VEC/dotnet-multi-root.json" "$VEC/dotnet-multi-l1.json" "$VEC/dotnet-multi-l2.json" \
   || { red "dotnet gen-multi failed"; exit 1; }
@@ -90,13 +124,13 @@ expect "db -> dotnet   (delegation verifies locally)" PASS \
   dotnet_cli verify "$VEC/js-delegated.json" "$VEC/js-root.json"
 
 cyan "== 3. NEGATIVE (outbound): tampered dotnet capability must be rejected by db =="
-jq '.allowedAction=["read","write"]' "$VEC/dotnet-delegated.json" > "$VEC/dotnet-delegated.tampered.json"
+tamper '.allowedAction=["read","write"]' "$VEC/dotnet-delegated.json" "$VEC/dotnet-delegated.tampered.json"
 expect "dotnet(tampered) -> db   (signature rejected)" "$JS_BAD_SIGNATURE" \
   js_verify "$VEC/dotnet-delegated.tampered.json" "$VEC/dotnet-root.json"
 
 cyan "== 4. NEGATIVE (inbound): tampered db capability must be rejected by dotnet =="
-jq '.allowedAction=["read","write"]' "$VEC/js-delegated.json" > "$VEC/js-delegated.tampered.json"
-expect "db(tampered) -> dotnet   (signature rejected)" "$DOTNET_BAD_SIGNATURE" \
+tamper '.allowedAction=["read","write"]' "$VEC/js-delegated.json" "$VEC/js-delegated.tampered.json"
+expect "db(tampered) -> dotnet   (signature rejected)" "$DOTNET_BAD_DELEGATION" \
   dotnet_cli verify "$VEC/js-delegated.tampered.json" "$VEC/js-root.json"
 
 cyan "== 5. MULTI-LEVEL outbound: db verifies the dotnet 2-level chain [rootId, {parent}] =="
@@ -129,13 +163,13 @@ expect "db -> dotnet   (delegated invocation verifies locally)" PASS \
 # The verifier expects the tampered action in 11 and 12. If it expected the original one, it would refuse
 # the document for the action and never check the signature.
 cyan "== 11. INVOCATION negative (outbound): tampered action must be rejected by db =="
-jq '.proof.capabilityAction="write"' "$VEC/dotnet-invocation-root.json" > "$VEC/dotnet-invocation-root.tampered.json"
+tamper '.proof.capabilityAction="write"' "$VEC/dotnet-invocation-root.json" "$VEC/dotnet-invocation-root.tampered.json"
 expect "dotnet(tampered invocation) -> db   (signature rejected)" "$JS_BAD_SIGNATURE" \
   js_invoke_verify "$VEC/dotnet-invocation-root.tampered.json" "$VEC/dotnet-invocation-root-zcap.json" write "$T"
 
 cyan "== 12. INVOCATION negative (inbound): tampered action must be rejected by dotnet =="
-jq '.proof.capabilityAction="write"' "$VEC/js-invocation-root.json" > "$VEC/js-invocation-root.tampered.json"
-expect "db(tampered invocation) -> dotnet   (signature rejected)" "$DOTNET_BAD_SIGNATURE" \
+tamper '.proof.capabilityAction="write"' "$VEC/js-invocation-root.json" "$VEC/js-invocation-root.tampered.json"
+expect "db(tampered invocation) -> dotnet   (signature rejected)" "$DOTNET_BAD_INVOCATION" \
   dotnet_cli verify-invocation "$VEC/js-invocation-root.tampered.json" "$VEC/js-invocation-root-zcap.json" write "$T"
 
 rm -f "$VEC/dotnet-delegated.tampered.json" "$VEC/js-delegated.tampered.json" \

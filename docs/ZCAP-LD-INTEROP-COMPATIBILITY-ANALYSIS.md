@@ -22,7 +22,7 @@ stack and tests exact targets, `/`, `?`, `&`, sibling-prefix errors and wrong
 query delimiters. Both verifier policy settings are exercised for delegation,
 root invocation and delegated invocation. Negative checks in both scripts compare the
 reason that the verifier reports, so a crash or a refusal by another check does not count
-as the expected rejection.
+as the expected rejection. [interop/README.md](../interop/README.md) describes how, and its one limit.
 
 The profile matrix separates three behaviors. Stock JS signing rejects legacy
 `UsageCount` because `maxUses` is undefined, and `ValidWhileTrue` / `Expiration`

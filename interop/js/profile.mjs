@@ -8,7 +8,7 @@ import {randomUUID} from 'node:crypto';
 import jsigs from 'jsonld-signatures';
 import {CapabilityDelegation, createRootCapability} from '@digitalbazaar/zcap';
 import {Ed25519Signature2020} from '@digitalbazaar/ed25519-signature-2020';
-import {didKeyFromSeed, makeDocumentLoader, signInvocation, verifyInvocation, verifyDelegation,
+import {didKeyFromSeed, makeDocumentLoader, refusalReason, signInvocation, verifyInvocation, verifyDelegation,
   ZCAP_CONTEXT_URL, ED25519_2020_CONTEXT_URL} from './lib.mjs';
 const dll = process.argv[2];
 const directory = mkdtempSync(join(tmpdir(), 'zcap-profile-'));
@@ -22,20 +22,29 @@ function check(actual, expected, label) {
 }
 function dotnet(...args) {
   const result = spawnSync('dotnet', [dll, ...args], {encoding: 'utf8', timeout: 30000});
+  // Any other exit code is a fault, not an answer (../README.md).
   if(result.error || result.signal || ![0, 1].includes(result.status))
-    throw result.error ?? new Error(result.stderr || `CLI failed: ${result.signal}`);
+    throw result.error ?? new Error(`CLI failed (${result.signal ?? result.status}): ${result.stderr}${result.stdout}`);
   return result;
 }
-// The answer of each verifier: 'PASS' or the reason for the refusal. Every negative check compares the reason,
-// because a crash or another check refuses the document too.
+// The answer of each verifier: 'PASS' or the whole reason for the refusal. A fault throws and ends the run.
 function dotnetAnswer(...args) {
   const {status, stdout} = dotnet(...args);
-  return status === 0 ? 'PASS' : /^FAIL\n(\w+):/.exec(stdout)?.[1] ?? stdout;
+  const [answer, reason] = stdout.split(/\r?\n/);
+  assert.equal(answer, status === 0 ? 'PASS' : 'FAIL');
+  return status === 0 ? answer : reason;
 }
 async function jsAnswer(verification) {
   const {verified, error} = await verification;
-  return verified ? 'PASS' : (error.errors ?? [error]).map(e => e.message).join('; ');
+  return verified ? 'PASS' : refusalReason(error);
 }
+// One outcome can come from several .NET checks, so the reasons include the message.
+const WIDER_DELEGATION = 'AttenuationViolation: Delegated capability exceeds the authority of its parent.';
+const WIDER_INVOCATION = "InvalidTarget: Invocation target is not permitted by the capability's invocationTarget.";
+const UNSUPPORTED_CAVEAT = 'MalformedCapability: Unsupported caveat vocabulary or capability/proof context. ' +
+  'Use expires, allowedAction and invocationTarget attenuation with the supported suite contexts, or register the caveat type.';
+const KEYWORD_KEY = 'MalformedCapability: Capability and proof JSON may not use JSON-LD keywords (other than @context) or ' +
+  'IRIs as keys: they can restate signed terms the verifier does not read.';
 const owner = await didKeyFromSeed(new Uint8Array(32).fill(1));
 const holder = await didKeyFromSeed(new Uint8Array(32).fill(2));
 const cases = [
@@ -84,10 +93,10 @@ try {
     for(const mode of [false, true]) {
       const accepted = suffix === '' || (mode && allowed);
       check(dotnetAnswer('verify', path('delegated'), path('root'), String(mode)),
-        accepted ? 'PASS' : 'AttenuationViolation', `JS → .NET delegation ${target}, ${mode}`);
+        accepted ? 'PASS' : WIDER_DELEGATION, `JS → .NET delegation ${target}, ${mode}`);
       for(const kind of ['root', 'delegated'])
         check(dotnetAnswer('verify-invocation', path(kind + '-invocation'), path('root'), 'read', target, String(mode)),
-          accepted ? 'PASS' : 'InvalidTarget', `JS → .NET ${kind} invocation ${target}, ${mode}`);
+          accepted ? 'PASS' : WIDER_INVOCATION, `JS → .NET ${kind} invocation ${target}, ${mode}`);
     }
     // Distinguish JSON-LD safe-mode failures from validly signed but unenforced restrictions.
     if(suffix === '' && baseSuffix === '') {
@@ -101,7 +110,7 @@ try {
       ]) {
         const received = {...delegated, caveat};
         write('legacy', received);
-        check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', '.NET caveat rejection');
+        check(dotnetAnswer('verify', path('legacy'), path('root')), UNSUPPORTED_CAVEAT, '.NET caveat rejection');
         const unsigned = {...received}; delete unsigned.proof;
         await assert.rejects(() => sign(unsigned), error => {
           assert.equal(error.name, 'jsonld.ValidationError');
@@ -114,7 +123,7 @@ try {
       for(const key of ['caveat', 'https://w3id.org/security#caveat']) {
         for(const caveat of [null, [], {}, [{type: 'Unknown', value: 1}]]) {
           write('legacy', {...delegated, [key]: caveat});
-          check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', `.NET forbidden ${key} shape`);
+          check(dotnetAnswer('verify', path('legacy'), path('root')), UNSUPPORTED_CAVEAT, `.NET forbidden ${key} shape`);
         }
         // This node is valid JSON-LD. JS signs and verifies it without enforcing its meaning;
         // .NET must refuse the capability even though its signature is authentic.
@@ -123,7 +132,7 @@ try {
         const signed = await sign(unsigned);
         check(await jsAnswer(verifyDelegation({delegated: signed, root})), 'PASS', `JS signed ${key} node`);
         write('legacy', signed);
-        check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', `.NET signed ${key} rejection`);
+        check(dotnetAnswer('verify', path('legacy'), path('root')), UNSUPPORTED_CAVEAT, `.NET signed ${key} rejection`);
         signed[key][0].id = 'urn:restriction:altered';
         check(await jsAnswer(verifyDelegation({delegated: signed, root})), 'Invalid signature.',
           'post-signature restriction tamper rejected');
@@ -133,7 +142,7 @@ try {
       const signedNested = await sign(nested);
       check(await jsAnswer(verifyDelegation({delegated: signedNested, root})), 'PASS', 'JS signed @nest restriction');
       write('legacy', signedNested);
-      check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', '.NET signed @nest restriction rejection');
+      check(dotnetAnswer('verify', path('legacy'), path('root')), KEYWORD_KEY, '.NET signed @nest restriction rejection');
     }
   }
   console.log(`ALL ${assertions} PROFILE CHECKS PASSED — target policies and caveat rejection.`);

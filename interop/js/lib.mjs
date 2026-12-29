@@ -309,3 +309,81 @@ export async function verifyInvocation({
     documentLoader
   });
 }
+
+// ---------------------------------------------------------------------------
+// Reporting for verify.mjs and invoke-verify.mjs. `../README.md` describes the
+// answers and exit codes, which the .NET CLI shares.
+// ---------------------------------------------------------------------------
+
+/**
+ * The reason for a refusal: the messages of the errors that jsonld-signatures
+ * collected, on one line.
+ *
+ * jsonld-signatures also catches an error thrown *inside* a verification, such
+ * as one from the documentLoader, and returns it as a refusal. Only the message
+ * tells that apart from a real refusal, so compare the whole reason.
+ *
+ * @param {Error} error - The `error` of a verify result.
+ * @returns {string} The reason.
+ */
+export function refusalReason(error) {
+  return (error.errors ?? [error]).map(e => e.message).join('; ')
+    .replaceAll('\n', ' ');
+}
+
+/**
+ * Recursively flatten the nested error chain jsonld-signatures produces.
+ * jsigs wraps failures and nests sub-errors under `error.errors` (and
+ * sometimes `error.cause`), so we walk both to surface the real reason.
+ *
+ * @param {Error} error - The top-level error from the verify result.
+ * @param {number} [depth] - Current recursion depth (guards against cycles).
+ * @returns {object} A plain, JSON-serializable error tree.
+ */
+function flattenError(error, depth = 0) {
+  if(!error || depth > 10) {
+    return error ? String(error) : null;
+  }
+  const out = {
+    name: error.name,
+    message: error.message
+  };
+  if(error.details !== undefined) {
+    out.details = error.details;
+  }
+  // jsigs nests an array of sub-errors here
+  if(Array.isArray(error.errors) && error.errors.length > 0) {
+    out.errors = error.errors.map(e => flattenError(e, depth + 1));
+  }
+  // standard Error cause chaining
+  if(error.cause) {
+    out.cause = flattenError(error.cause, depth + 1);
+  }
+  return out;
+}
+
+/**
+ * Run a verification, print its answer and exit. An error that `verify` throws
+ * is a fault (ERROR), never a refusal (FAIL).
+ *
+ * @param {Function} verify - Returns (a promise of) a jsigs.verify() result.
+ */
+export async function runVerifier(verify) {
+  let code;
+  try {
+    const {verified, error} = await verify();
+    if(verified) {
+      console.log('PASS');
+      code = 0;
+    } else {
+      console.log(`FAIL\n${refusalReason(error)}`);
+      console.log(JSON.stringify(flattenError(error), null, 2));
+      code = 1;
+    }
+  } catch(error) {
+    console.log('ERROR');
+    console.log(JSON.stringify(flattenError(error), null, 2));
+    code = 2;
+  }
+  process.exit(code);
+}
