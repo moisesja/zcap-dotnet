@@ -761,6 +761,28 @@ public class UncheckedCoSignerRevocationTests
         (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue("the copy trimmed to the live chain has nothing left to check");
     }
 
+    // Nothing fails here, but the search and the pass over the co-signers both stop before they reach Bob.
+    [Fact(DisplayName = "An expired co-signer that the limit keeps from being checked withholds success")]
+    public async Task ExpiredCoSignerThatTheLimitHides_WithholdsSuccess()
+    {
+        var leaf = await CoSignedAsync();
+        await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        var junk = Enumerable.Range(0, 3 * Limit).Select(i =>
+        {
+            var proof = Junk(leaf, $"did:web:junk-{i}.example");
+            proof.AdditionalProperties = new() { ["expires"] = JsonSerializer.SerializeToElement("2020-01-01T00:00:00Z") };
+            return proof;
+        });
+        var full = With(leaf.Capability, [leaf.AliceProof, .. junk, leaf.BobProof]);
+
+        (await RevokeAsync(full, leaf.Alice)).Should().BeFalse();
+
+        (await RecordAsync(full, leaf.Alice)).Should().NotBeNull();
+        (await RecordAsync(full, leaf.Bob)).Should().BeNull();
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue("without the junk, Bob's proof is checked");
+        (await RecordAsync(full, leaf.Bob)).Should().NotBeNull();
+    }
+
     [Theory(DisplayName = "One expired proof above co-signed links does not hide the live chain")]
     [InlineData(true)]
     [InlineData(false)]
