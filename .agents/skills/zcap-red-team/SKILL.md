@@ -68,8 +68,18 @@ decide.
   chain; in more proofs than the search limit; and a quiet one in front of one that deserves a Warning. Count the
   lookups and the Warnings that one call costs.
 - A resolver that wraps its failure, or reports it as metadata (`internalError`), beside one that throws it.
+- A value that makes a check throw, placed below a revoked link. Attenuation runs before revocation, so a fault there
+  hides `Revoked`. Include the holder who adds the caveat to a capability that had none, and caveat converters that
+  keep the options or JSON of an earlier call, serialize while they read, check what they wrote, use their own thread,
+  or call back into the library.
 
 Ask of every "exceptions are handled" claim which ones are exempt and whether production can raise them.
+
+**Calls into application code**
+- Trace every call the change makes into getters, converters, `Validate`, `IsAttenuationOf`, handlers and stores, and
+  compare the number, the order and the ambient state (`AsyncLocal`, ambient options) with the base. Do it alone and
+  from inside another call, because application code may call the library back. An extra read of a getter can change an
+  answer, however harmless the getter looks.
 
 ## After a finding
 

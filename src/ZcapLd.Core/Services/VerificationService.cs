@@ -150,7 +150,7 @@ public class VerificationService : IVerificationService
         caveats?.Freeze();
         _caveats = caveats;
         _legacyProofCrypto = new LegacyProofCrypto(caveats);
-        _caveatHandlers = IndexCaveatHandlers(caveats, caveatHandlers);
+        _caveatHandlers = CaveatJsonEncoder.Outside(() => IndexCaveatHandlers(caveats, caveatHandlers));
     }
 
     private static IReadOnlyDictionary<string, ICaveatHandler> IndexCaveatHandlers(
@@ -896,8 +896,8 @@ public class VerificationService : IVerificationService
 
             // 12. Caveat handlers run last, so a replayed or otherwise invalid invocation never reaches them.
             if (caveatGrants.Count > 0 &&
-                await EnforceCaveatsAsync(caveatGrants, chain, proof.CapabilityAction, proof.InvocationTarget,
-                    nonce, proof.VerificationMethod, createdUtc.Value) is { } caveatFailure)
+                await CaveatJsonEncoder.Outside(() => EnforceCaveatsAsync(caveatGrants, chain, proof.CapabilityAction,
+                    proof.InvocationTarget, nonce, proof.VerificationMethod, createdUtc.Value)) is { } caveatFailure)
                 return caveatFailure;
 
             return VerificationResult.Valid;
@@ -1065,8 +1065,9 @@ public class VerificationService : IVerificationService
 
             // 9. Caveat handlers run last, so a replayed or otherwise invalid invocation never reaches them.
             if (caveatGrants.Count > 0 &&
-                await EnforceCaveatsAsync(caveatGrants, chain, invocation.CapabilityAction, invocation.InvocationTarget,
-                    invocation.Id, invocation.Proof.VerificationMethod, invocationCreatedUtc.Value) is { } caveatFailure)
+                await CaveatJsonEncoder.Outside(() => EnforceCaveatsAsync(caveatGrants, chain, invocation.CapabilityAction,
+                    invocation.InvocationTarget, invocation.Id, invocation.Proof.VerificationMethod,
+                    invocationCreatedUtc.Value)) is { } caveatFailure)
                 return caveatFailure;
 
             return VerificationResult.Valid;
@@ -2031,7 +2032,7 @@ public class VerificationService : IVerificationService
             bool narrows;
             try
             {
-                narrows = childCaveat.IsAttenuationOf(parentCaveat.Value!);
+                narrows = CaveatJsonEncoder.Outside(() => childCaveat.IsAttenuationOf(parentCaveat.Value!));
             }
             catch (Exception ex)
             {
@@ -2082,7 +2083,8 @@ public class VerificationService : IVerificationService
 
     /// <summary>Fails when a caveat type in the chain has no handler at this verifier.</summary>
     private VerificationResult? RequireCaveatHandlers(IReadOnlyList<CaveatGrant> grants)
-        => grants.Select(grant => grant.Caveat.Type).FirstOrDefault(type => !_caveatHandlers.ContainsKey(type)) is { } missing
+        => CaveatJsonEncoder.Outside(() => grants.Select(grant => grant.Caveat.Type)
+                .FirstOrDefault(type => !_caveatHandlers.ContainsKey(type))) is { } missing
             ? VerificationResult.Fail(VerificationOutcome.UnsupportedCaveat,
                 $"No caveat handler is registered for '{missing}', so this verifier cannot enforce it.")
             : null;

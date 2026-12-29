@@ -70,6 +70,7 @@ internal static class CaveatCodec
     {
         var options = new JsonSerializerOptions(ZcapJsonOptions.Default)
         {
+            Encoder = CaveatJsonEncoder.Instance,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
             RespectNullableAnnotations = true,
             RespectRequiredConstructorParameters = true,
@@ -82,8 +83,12 @@ internal static class CaveatCodec
         JsonTypeInfo typeInfo;
         try
         {
-            typeInfo = options.GetTypeInfo(clrType);
-            EnsureCovered(typeInfo, options, clrType.Name, new HashSet<Type>());
+            typeInfo = CaveatJsonEncoder.Outside(() =>
+            {
+                var info = options.GetTypeInfo(clrType);
+                EnsureCovered(info, options, clrType.Name, new HashSet<Type>());
+                return info;
+            });
         }
         catch (Exception ex) when (ex is NotSupportedException or InvalidOperationException)
         {
@@ -266,6 +271,8 @@ internal static class CaveatCodec
 
     /// <summary>Serializes a caveat to its canonical wire object, refusing a value that would not
     /// read back identically.</summary>
+    /// <exception cref="CapabilityValidationException">The caveat is unregistered or invalid, breaks a literal rule, or
+    /// holds ill-formed text, which the serializer would otherwise replace with U+FFFD (#186).</exception>
     internal static JsonElement Write(Caveat caveat, CaveatTypeRegistry registry)
     {
         ArgumentNullException.ThrowIfNull(caveat);
@@ -274,7 +281,18 @@ internal static class CaveatCodec
                 $"Caveat type '{caveat.Type}' ({caveat.GetType().FullName}) is not registered.");
         caveat.Validate();
 
-        var node = JsonSerializer.SerializeToNode(caveat, registration.TypeInfo)!.AsObject();
+        JsonObject node;
+        try
+        {
+            node = CaveatJsonEncoder.Refusing(
+                () => JsonSerializer.SerializeToNode(caveat, registration.TypeInfo)!.AsObject());
+        }
+        catch (IllFormedTextException ex)
+        {
+            // Names the type and the parameter's path, never the value: it is ill formed.
+            throw new CapabilityValidationException($"Caveat '{registration.Type}' at {ex.Path}: {ex.Message}", ex);
+        }
+
         node["type"] = registration.Type;
         using var document = JsonDocument.Parse(NetCid.JcsCanonicalizer.Canonicalize(node));
         var element = document.RootElement.Clone();
@@ -290,15 +308,40 @@ internal static class CaveatCodec
 
     /// <summary>
     /// True when two caveats of the same class have the same parameter values. Numbers compare by
-    /// exact value (<see cref="JsonElement.DeepEquals"/>), not by a lossy double rendering.
+    /// exact value (<see cref="JsonElement.DeepEquals"/>), not by a lossy double rendering. Ill-formed text that the
+    /// encoder sees equals only the same ill-formed text, never U+FFFD, and only in the same order (#186).
     /// </summary>
     internal static bool ParametersEqual(Caveat first, Caveat second)
         => first.GetType() == second.GetType() && ParametersEqual(first, second, MetadataFor(first.GetType()));
 
+    // Each caveat is serialized and parsed once, the first before the second, exactly as without #186. So a converter sees
+    // nothing new, and ill-formed text does not throw. That matters: the verifier checks attenuation before revocation, so
+    // a fault here would hide Revoked, and a holder can add such a caveat below a revoked capability.
     private static bool ParametersEqual(Caveat first, Caveat second, JsonTypeInfo typeInfo)
-        => JsonElement.DeepEquals(
-            JsonSerializer.SerializeToElement(first, typeInfo),
-            JsonSerializer.SerializeToElement(second, typeInfo));
+    {
+        using var firstDocument = Serialize(first, out var firstJson, out var inFirst);
+        using var secondDocument = Serialize(second, out var secondJson, out var inSecond);
+
+        // The JSON shows U+FFFD, and the lists tell what stood there. A list goes with its JSON by order, so then the JSON
+        // must match byte for byte.
+        return inFirst.SawIllFormedText || inSecond.SawIllFormedText
+            ? firstJson.AsSpan().SequenceEqual(secondJson) && inFirst.Replaced.SequenceEqual(inSecond.Replaced)
+            : JsonElement.DeepEquals(firstDocument.RootElement, secondDocument.RootElement);
+
+        JsonDocument Serialize(Caveat caveat, out byte[] json, out CaveatJsonEncoder.Operation operation)
+        {
+            json = CaveatJsonEncoder.Recording(() => JsonSerializer.SerializeToUtf8Bytes(caveat, typeInfo), out operation);
+            // As SerializeToElement parses, so that broken output of a converter stays a fault. The exception is a repeated
+            // name: two ill-formed names can both have become U+FFFD.
+            return JsonDocument.Parse(json, new JsonDocumentOptions
+            {
+                AllowDuplicateProperties = operation.SawIllFormedText || typeInfo.Options.AllowDuplicateProperties,
+                AllowTrailingCommas = typeInfo.Options.AllowTrailingCommas,
+                CommentHandling = typeInfo.Options.ReadCommentHandling,
+                MaxDepth = typeInfo.Options.MaxDepth,
+            });
+        }
+    }
 
     /// <summary>Lowercase hex SHA-256 of the RFC 8785 array of ids from the root to a link.</summary>
     internal static string GrantKey(IEnumerable<string> idsFromRoot)
@@ -333,11 +376,19 @@ internal static class CaveatCodec
         {
             var parameters = JsonObject.Create(item)!;
             parameters.Remove("type");
-            caveat = (Caveat?)JsonSerializer.Deserialize(parameters, registration.TypeInfo);
-            if (caveat is null || caveat.Type != registration.Type)
-                return Malformed($"Caveat '{registration.Type}' does not deserialize to a matching {registration.ClrType.Name}.");
-            caveat.Validate();
-            return null;
+            // Reading writes too: the serializer turns the node into JSON first, and a converter may serialize as it reads.
+            // Nothing of the caveat class may run after this, not even its Type getter.
+            caveat = CaveatJsonEncoder.Outside(() =>
+            {
+                var read = (Caveat?)JsonSerializer.Deserialize(parameters, registration.TypeInfo);
+                if (read is null || read.Type != registration.Type)
+                    return null;
+                read.Validate();
+                return read;
+            });
+            return caveat is null
+                ? Malformed($"Caveat '{registration.Type}' does not deserialize to a matching {registration.ClrType.Name}.")
+                : null;
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException
                                        or ArgumentException or CapabilityValidationException)

@@ -31,6 +31,8 @@
          turns on the trim, single-file and AOT analyzers; src/.editorconfig makes every diagnostic they
          raise a build error. -->
     <IsAotCompatible>true</IsAotCompatible>
+    <!-- Only for CaveatJsonEncoder (#186): TextEncoder declares abstract members with char* parameters. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>

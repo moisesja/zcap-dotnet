@@ -120,7 +120,7 @@ public class CapabilityService : ICapabilityService
             throw new ArgumentException($"Delegated target {CanonicalIri.TargetMessage}.",
                 invocationTarget is null ? nameof(parentCapability) : nameof(invocationTarget));
         CapabilityProfile.EnsureSupported(parentCapability, caveats: _caveats);
-        var caveatEntries = BuildCaveats(parentCapability, caveats);
+        var caveatEntries = CaveatJsonEncoder.Outside(() => BuildCaveats(parentCapability, caveats));
         if (!InvocationTargetPolicy.IsValid(target, parentCapability.InvocationTarget, allowAttenuation: true))
             throw new ArgumentException("Delegated target must match or narrow the parent target.", nameof(invocationTarget));
 

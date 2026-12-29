@@ -144,6 +144,27 @@ null member.
   refusing it. No zcap code path builds such a node. Revocation keys, caveat grant keys, caveat contexts and
   caveat JSON are byte-identical to 6.0.1.
 
+### Fixed
+
+- **Issuing a caveat no longer signs U+FFFD in place of ill-formed text (#186).** The serializer replaced an unpaired
+  UTF-16 surrogate or an invalid UTF-8 byte without an error, so the signed value was not the one supplied. What
+  changes for callers:
+  - `DelegateCapabilityAsync` throws a `CapabilityValidationException` that names the caveat type and signs nothing.
+    This covers strings, `char`s, dictionary keys, `JsonNode` and `JsonElement` values, and strings that a converter
+    gives to the writer. Input that was already refused with another exception, such as a `JsonElement` that holds
+    the escape `\ud800`, still is.
+  - The default `Caveat.IsAttenuationOf` no longer treats an ill-formed value as equal to U+FFFD or to a different
+    ill-formed value. A verifier meets such values only if a caveat class creates them while reading, for example by
+    cutting a surrogate pair in half. A child with a different value could then pass as a restatement; it is now an
+    `AttenuationViolation`. So is a child whose ill-formed value is the same but written differently, for example with
+    its dictionary entries in another order. A repeated member name made the comparison fail with `CouldNotVerify`,
+    which happened when two keys both became U+FFFD. Next to ill-formed text it now gives an answer.
+  - Both have limits when a converter encodes text itself, keeps JSON from an earlier call, uses other threads or
+    reorders what it serialized: see [the caveat profile](docs/CAVEAT-PROFILE.md#registering-types). Caveats without
+    ill-formed text compare as before.
+  - Well-formed text keeps its bytes, and U+FFFD supplied on purpose is still issued.
+  - `ZcapLd.Core` is now compiled with `AllowUnsafeBlocks`, for two overrides that only hand on a pointer.
+
 ## [6.0.1] - 2026-11-10
 
 Native AOT, trimming and .NET 10 file-based app support (#154). Every wire form, signing payload,
