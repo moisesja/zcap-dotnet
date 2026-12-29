@@ -292,6 +292,76 @@ public class UncheckedCoSignerRevocationTests
         (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
     }
 
+    [Theory(DisplayName = "What cannot be looked up above a forged proof does not withhold success")]
+    [InlineData("root", false, true)]
+    [InlineData("root", true, false)]
+    [InlineData("network", false, false)]
+    [InlineData("network", true, true)]
+    [InlineData("timeout", true, true)]
+    [InlineData("controller throws", false, true)]
+    public async Task FaultAboveAForgedProof_DoesNotWithholdSuccess(string fault, bool bobFirst, bool listed)
+    {
+        var (upper, lower, mallory) = (_dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var (leaf, owner, _, secondRoot, _) = await TwoParentsAsync(firstOwner: upper, secondOwner: lower);
+        var signer = listed ? leaf.Bob : mallory;
+        var method = await _dids.GetVerificationMethodAsync(signer);
+        var both = CapabilityJson.Edit(leaf.Both(bobFirst), json =>
+        {
+            var bobs = json["proof"]![bobFirst ? 0 : 1]!;
+            bobs["verificationMethod"] = method;
+            bobs["created"] = "2020-01-01T00:00:00Z";
+        });
+        if (fault == "root")
+            _roots.Down[secondRoot.Id] = new HttpRequestException("down");
+        else
+            Break(lower, fault);
+        InvokerKeyOutcomeTests.Break(_keys, signer, "network");
+
+        (await RevokeAsync(both, owner)).Should().BeFalse("nobody can tell yet that the proof is forged");
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(signer);
+
+        _keys.Failures.Remove(signer);
+        _log.Entries.Clear();
+        (await RevokeAsync(both, owner)).Should().BeTrue();
+        Warnings.Should().BeEmpty();
+        (await RecordAsync(both, leaf.Alice)).Should().NotBeNull();
+        (await RecordAsync(both, signer)).Should().BeNull();
+    }
+
+    [Theory(DisplayName = "A forged proof is settled by the first look at its signature")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ForgedProof_IsLookedUpOnce(bool bobFirst)
+    {
+        var (leaf, owner, _, _, _) = await TwoParentsAsync();
+        var both = CapabilityJson.Edit(leaf.Both(bobFirst),
+            json => json["proof"]![bobFirst ? 0 : 1]!["created"] = "2020-01-01T00:00:00Z");
+
+        (await RevokeAsync(both, owner)).Should().BeTrue();
+
+        _keys.KeyLookups.Count(method => method.StartsWith(leaf.Bob, StringComparison.Ordinal)).Should().Be(1);
+    }
+
+    [Fact(DisplayName = "The log says why a revocation is not complete, at Debug where any client could cause it")]
+    public async Task TheLogSaysWhy()
+    {
+        string[] Debugged() => _log.Entries.Where(entry => entry.Level == LogLevel.Debug).Select(entry => $"{entry.Message} {entry.Exception?.Message}").ToArray();
+        var (leaf, owner, _, _, _) = await TwoParentsAsync();
+
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeFalse("Bob's chain is not Alice's to revoke");
+        Debugged().Should().Contain(message => message.Contains(leaf.Bob) && message.Contains("the signer may not revoke it"));
+
+        _log.Entries.Clear();
+        (await RevokeAsync(CapabilityJson.Edit(leaf.AliceOnly, json => json["proof"]![0]!["domain"] = null), owner)).Should().BeFalse();
+        Debugged().Should().Contain(message => message.Contains("denied") && message.Contains("null"));
+
+        _log.Entries.Clear();
+        var unreadable = CapabilityJson.Edit(leaf.AliceOnly, json => json["proof"]![0]!["capabilityChain"]![1]!.AsObject().Remove("@context"));
+        (await RevokeAsync(unreadable, owner)).Should().BeFalse();
+        Debugged().Should().NotBeEmpty();
+        Warnings.Should().BeEmpty();
+    }
+
     [Theory(DisplayName = "A root that the resolver does not know is an answer, not a fault")]
     [InlineData(false)]
     [InlineData(true)]
@@ -599,6 +669,7 @@ public class UncheckedCoSignerRevocationTests
 
         (await RecordAsync(leaf.Capability, leaf.Alice)).Should().BeNull();
         (await RecordAsync(leaf.Capability, leaf.Bob)).Should().BeNull();
+        _log.Entries.Should().Contain(entry => entry.Level == LogLevel.Debug && entry.Message.Contains("only suspends it"));
     }
 
     [Theory(DisplayName = "A chain below a revoked ancestor counts as revoked only if that record lasts")]
@@ -733,6 +804,28 @@ public class UncheckedCoSignerRevocationTests
         Warnings.Should().BeEmpty();
     }
 
+    [Fact(DisplayName = "Repeating a junk proof asks no further controllers")]
+    public async Task RepeatedJunk_AsksNoFurtherControllers()
+    {
+        var alice = _dids.GenerateDidKey();
+        var down = Enumerable.Range(0, 10 * Limit).Select(i => $"did:web:down-{i}.example").ToArray();
+        foreach (var did in down) Break(did, "controller not resolvable");
+        var root = await RootAsync([.. down, alice]);
+        var capability = await _caps.DelegateCapabilityAsync(root, _dids.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var genuine = capability.Proof!.Primary;
+        var junk = Enumerable.Range(0, 5).Select(i =>
+        {
+            var proof = With(capability, genuine).Proof!.Primary;
+            (proof.VerificationMethod, proof.Created) = ("did:web:junk.example#key-1", $"2020-01-01T00:00:0{i}Z");
+            return proof;
+        }).ToArray();
+        _keys.Fail("did:web:junk.example", new CapabilityValidationException("no such key"));
+
+        (await RevokeAsync(With(capability, [genuine, .. junk]), alice)).Should().BeTrue();
+
+        _controllers.Questions.Count(question => question.Method == "did:web:junk.example#key-1").Should().Be(Limit);
+    }
+
     // A holder can write anything as a proof's verificationMethod, and a resolver may throw on it.
     [Theory(DisplayName = "A resolver that throws on a junk proof's method does not keep the live chain from being recorded")]
     [InlineData(true, true, false, false)]
@@ -781,6 +874,25 @@ public class UncheckedCoSignerRevocationTests
         (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse();
 
         Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.Contain("did:web:junk-0.example").And.Contain(" and more.");
+    }
+
+    // The two walks meet 31 signers that cannot be checked before anyone asks about Bob.
+    [Fact(DisplayName = "The same when both walks are full of junk that cannot be checked")]
+    public async Task ListedCoSigner_IsNamedBeforeJunkOfBothWalks()
+    {
+        var leaf = await CoSignedAsync();
+        Break(leaf.Bob, "controller throws");
+        var junk = Enumerable.Range(0, 2 * Limit - 1).Select(i =>
+        {
+            Break($"did:web:junk-{i}.example", "network");
+            return Junk(leaf, $"did:web:junk-{i}.example");
+        }).ToArray();
+        foreach (var expired in junk[..Limit])
+            expired.AdditionalProperties = new() { ["expires"] = JsonSerializer.SerializeToElement("2020-01-01T00:00:00Z") };
+
+        (await RevokeAsync(With(leaf.Capability, [.. junk, leaf.AliceProof, leaf.BobProof]), leaf.Alice)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.Contain(" and more.");
     }
 
     [Theory(DisplayName = "Past the limit the records of a bounded number of delegators are read")]

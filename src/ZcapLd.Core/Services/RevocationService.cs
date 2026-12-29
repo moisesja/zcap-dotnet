@@ -8,7 +8,7 @@ namespace ZcapLd.Core.Services;
 /// </summary>
 /// <remarks>
 /// Guards the store contract (#158): a record the store returns must be one this service asked for,
-/// keyed consistently with its own id and scope, and a record just written must read back unchanged.
+/// keyed consistently with its own id and scope, and a record just written must read back with that id and scope.
 /// A violation throws, so the verifier fails closed (<c>CouldNotVerify</c>, or a false revocation
 /// result with the replay nonce unconsumed) rather than treating a scoped revocation as global or as
 /// missing.

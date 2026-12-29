@@ -211,9 +211,10 @@ delegating from a delegated capability that has none.
   names the capability embedded in that proof, a holder could move one of the embedded capability's proofs into
   that member. The signature still verified, but the co-signer was no longer seen, so revoking the parent as
   taken from the altered copy left the original valid. `capabilityChain` in an object nested in a capability or
-  proof member, a delegation proof's `capability` included, is now `MalformedCapability`. zcap never writes such
-  a member. The original copy verifies and can be revoked as before. To revoke a co-signed parent, verify the
-  copy you take it from first.
+  proof member is now `MalformedCapability`, like the three terms of #175 above. An object as the `capability` of a
+  delegation proof now counts as nested too, so one that describes a whole capability, such as the root, is refused; an
+  id there still works. zcap never writes such a member. The original copy verifies and can be revoked as before. To
+  revoke a co-signed parent, verify the copy you take it from first.
 
 ### Changed
 

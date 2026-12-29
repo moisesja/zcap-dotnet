@@ -81,7 +81,8 @@ Runnable demo:
 A capability can carry the proofs of several delegators, and each is revoked under its own record.
 `RevokeCapabilityAsync` returns `false`, and the endpoint `403`, while the capability could still verify
 under one of them (#195). What the signer may revoke and the verifier could check is recorded anyway. The
-status does not tell these cases apart; the log does.
+status does not tell these cases apart. The log does: the cases with a Warning below say so, and the others log
+their reason at `Debug`, because any client can cause them.
 
 - **A co-signer could not be checked**, because a key, a controller document or a root could not be looked
   up. One Warning names the delegators: `The revocation of … omits a co-signer that could not be checked`.
@@ -91,7 +92,8 @@ status does not tell these cases apart; the log does.
   capability can even delegate a copy of the parent to a controller they made up. An operator who
   wants it revoked either way writes a record with `IRevocationService.RevokeAsync` for the capability id in
   `RevocationScope.Delegated(<the delegator from the Warning>)`, without `ExpiresAt` or with the
-  capability's own. The next signed request then returns `true`. A revoker can also send the capability
+  capability's own. The next signed request then returns `true`. A record that is already in that scope is
+  replaced, so one with an earlier `ExpiresAt` shortens it. A revoker can also send the capability
   without that proof: `true` then covers that copy, and a genuine proof of the co-signer stays usable.
 - **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
   verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
@@ -102,7 +104,11 @@ status does not tell these cases apart; the log does.
 - **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
   object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
-  has to revoke it.
+  has to revoke it. That delegator can be the holder, who can add a proof on a chain of their own under another
+  root that you trust. What the signer may revoke is recorded then too, and the copy without that proof returns
+  `true`.
+- **An ancestor is only suspended**, by an operator's record that lapses before the capability expires. If every chain
+  is suspended, nothing is recorded. Send the request again when that record has lapsed, or revoke the ancestor for good.
 - **More than 16 chains.** The Warning says so and names up to 16 delegators that are not recorded, starting with
   those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
@@ -116,10 +122,14 @@ chain cannot be reached any more, send the copy without the proofs that lead to 
 is on a parent's proof. That returns `true` if the signer may revoke every chain that is left.
 
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
-A parent with a controller that cannot be asked is the exception: its document might list the signer. Then the
-signature decides, and the proof holds the revocation back if it verifies or if its key cannot be looked up. That
-includes a controller whose DID method has only a key resolver registered, until one that implements
-`IVerificationRelationshipResolver` replaces it.
+There are two exceptions, in which the signature decides: the proof holds the revocation back if it verifies or
+if its key cannot be looked up.
+
+- A controller of the parent cannot be asked, and its document might list the signer. That includes a controller
+  whose DID method has only a key resolver registered, until one that implements
+  `IVerificationRelationshipResolver` replaces it.
+- The chain gives no answer above the capability, because a root or an ancestor's signer or controller could not be
+  looked up, or because it cannot be read.
 
 A resolver decides what counts as an answer. `CapabilityValidationException` without an inner exception, and
 the resolution errors `notFound`, `invalidDid`, `invalidDidUrl`, `methodNotSupported` and

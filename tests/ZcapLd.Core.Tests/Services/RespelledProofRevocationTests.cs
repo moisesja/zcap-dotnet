@@ -583,16 +583,20 @@ public class RespelledProofRevocationTests
 
     // Verification does not read a chain entry of this type, but it serializes to the JSON that Bob signed.
     [Theory(DisplayName = "A co-signer whose chain was set in code as JSON nodes is recorded")]
-    [InlineData("root")]
-    [InlineData("one parent")]
-    [InlineData("deep")]
-    public async Task ChainOfJsonNodes_IsReadAsSigned(string shape)
+    [InlineData("root", true, true)]
+    [InlineData("one parent", true, true)]
+    [InlineData("deep", true, true)]
+    [InlineData("one parent", true, false)]
+    [InlineData("one parent", false, true)]
+    public async Task ChainOfJsonNodes_IsReadAsSigned(string shape, bool nodes, bool nullElement)
     {
         var leaf = await CoSignedAsync(shape);
         var presented = CapabilityJson.Parse(CapabilityJson.Serialize(leaf.Capability));
         var bobs = presented.Proof!.Values[1];
-        bobs.CapabilityChain = [.. bobs.CapabilityChain!.Select(entry => JsonSerializer.SerializeToNode(entry, ZcapJsonOptions.Default)!),
-            JsonSerializer.SerializeToElement<object?>(null)];
+        if (nodes)
+            bobs.CapabilityChain = [.. bobs.CapabilityChain!.Select(entry => JsonSerializer.SerializeToNode(entry, ZcapJsonOptions.Default)!)];
+        if (nullElement)
+            bobs.CapabilityChain = [.. bobs.CapabilityChain!, JsonSerializer.SerializeToElement<object?>(null)];
         (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
 
         (await RevokeAsync(presented, leaf.Alice)).Should().BeTrue();

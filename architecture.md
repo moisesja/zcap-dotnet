@@ -460,11 +460,12 @@ failures. It starts with the signers that the parent lists as controllers. The c
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
   lapses before the capability expires;
 - a lookup failed: a signer's key, a controller document or a root, also for a proof past its own
-  `expires`, which another verifier sharing the store may still accept. "Not checked" belongs to the
-  delegator's scope. Only a record in that scope settles it, from another proof of the same
-  signer, from an earlier call or from an operator, because the store key has no chain in it: the
-  record then covers every chain that signer closed. A refusal on another chain settles nothing,
-  since it was judged against another parent;
+  `expires`, which another verifier sharing the store may still accept. If it failed above the leaf, the
+  leaf's own signature was not reached, so it is checked, and one that does not verify settles the
+  proof. "Not checked" belongs to the delegator's scope. Only a record in that scope settles it, from
+  another proof of the same signer, from an earlier call or from an operator, because the store key
+  has no chain in it: the record then covers every chain that signer closed. A refusal on another
+  chain settles nothing, since it was judged against another parent;
 - either walk was cut short, and a delegator on the leaf is not recorded;
 - a proof names a chain that this verifier refuses to read, and its signature verifies or its key
   cannot be looked up. RDFC signs statements, not their spelling, so a holder can write a genuine
@@ -497,8 +498,9 @@ first. If all refuse, the key is not looked up. If some give no answer, the sign
 that does not verify settles the proof. A holder who wants a `false` can still get one, because each of these might be genuine: a
 forged proof under the name of a listed controller, while that controller cannot be reached; the
 same under a copy of the parent that the holder delegated from another capability of their own,
-with a controller they chose; a proof on a chain that cannot be read; more chains than the limit.
-The chain on which verification accepts the copy is recorded in each case, and so is everything else
+with a controller they chose; a proof on a chain that gives no answer, whose signature verifies or
+whose signer cannot be looked up; a chain of their own under another trusted root; more chains than
+the limit. The chain on which verification accepts the copy is recorded in each case, and so is everything else
 that could be checked. The copy without that proof can be revoked.
 
 What is an answer and what is a fault follows the resolver contracts: a resolver that reports an

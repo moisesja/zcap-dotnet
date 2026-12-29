@@ -239,6 +239,18 @@ public class LapsedRevocationRecordTests
             .FindRevocationAsync([new(id, alice), new(id, bob)])).Should().BeNull();
     }
 
+    [Theory(DisplayName = "The first revoked lookup is reported, whatever the order of the store")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FirstRevokedLookup_IsReported(bool reversed)
+    {
+        RevocationRecord[] records = [Entry("urn:uuid:one", DateTime.UtcNow, null), Entry("urn:uuid:two", DateTime.UtcNow, null)];
+        var service = new RevocationService(new FixedStore(reversed ? [records[1], records[0]] : records));
+
+        (await service.FindRevocationAsync([new("urn:uuid:none", RevocationScope.Root), new("urn:uuid:one", RevocationScope.Root),
+            new("urn:uuid:two", RevocationScope.Root)]))!.CapabilityId.Should().Be("urn:uuid:one");
+    }
+
     // ─────────────────── the in-memory store ───────────────────
 
     private static RevocationRecord Entry(string id, DateTime revokedAt, DateTime? expiresAt) => new()

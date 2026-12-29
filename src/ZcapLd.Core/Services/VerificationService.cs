@@ -1437,6 +1437,7 @@ public class VerificationService : IVerificationService
         bool applyExpirationCeiling = true, bool applyCreatedCheck = true, bool requireDelegatedExpires = true,
         bool applyCaveatPolicy = true, bool applyProofExpiry = true)
     {
+        search.ReachedLeaf = false;
         try
         {
             // 1. Check chain length (MUST limit, SHOULD be max 10)
@@ -1472,6 +1473,7 @@ public class VerificationService : IVerificationService
             {
                 var parent = chain[i - 1];
                 var child = chain[i];
+                search.ReachedLeaf = i == chain.Count - 1;
 
                 // R-CTX-2 (MUST): a delegated zcap's @context is an array whose FIRST entry is the
                 // zcap-ld context, and which includes the signing suite's context so the proof terms
@@ -1693,12 +1695,29 @@ public class VerificationService : IVerificationService
         public HashSet<RevocationScope> OutOfReach { get; init; } = [];
 
         /// <summary>
-        /// The leaf's proofs that name a chain written in a form this verifier refuses to read, and what it refused.
-        /// RDFC signs statements, not their spelling, so the same proof may verify in another copy. A chain with a
-        /// signature that does not verify is one of them: nothing tells a forged proof from one that DataProofs refuses
-        /// as it is written here. Whether the leaf's own signature verifies decides what they count for.
+        /// The leaf's proofs whose chain gave no answer above the leaf, with the fault to report if the leaf's signer
+        /// did sign the proof. Only that signature decides what they count for, and the chain was not followed to it.
+        /// Either a lookup failed, or the chain is written in a form this verifier refuses to read. RDFC signs
+        /// statements, not their spelling, so the same proof may verify in another copy. A chain with a signature that
+        /// does not verify is one of the latter: nothing tells a forged proof from one that DataProofs refuses as it is
+        /// written here.
         /// </summary>
-        public Dictionary<Proof, CapabilityValidationException> Unread { get; } = new(ReferenceEqualityComparer.Instance);
+        public Dictionary<Proof, VerificationResult> Undecided { get; } = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// The chain last checked verified up to the leaf's own link, so its result is about that link or what follows.
+        /// </summary>
+        public bool ReachedLeaf { get; set; }
+
+        public void MarkUndecided(Proof? leafProof, string message, Exception? fault = null)
+        {
+            if (leafProof is not null)
+                Undecided[leafProof] = WorseFault(Undecided.GetValueOrDefault(leafProof), new()
+                {
+                    Outcome = VerificationOutcome.CouldNotVerify, Message = message,
+                    Fault = fault ?? new CapabilityValidationException(ForLog(message))
+                });
+        }
 
         /// <summary>
         /// A chain past a proof's own <c>expires</c> does not count: this verifier refuses it in every copy (#176).
@@ -1790,8 +1809,7 @@ public class VerificationService : IVerificationService
             {
                 (lastFailure, lastResult) = (failure, null);
                 if (!IsExpectedFailure(failure))
-                    search.MarkUnchecked(candidate.LinkProofs.LastOrDefault(),
-                        new() { Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure });
+                    search.MarkUndecided(candidate.LinkProofs.LastOrDefault(), failure.Message, failure);
                 continue;
             }
 
@@ -1808,11 +1826,14 @@ public class VerificationService : IVerificationService
             else if (result.Outcome == VerificationOutcome.CouldNotVerify)
             {
                 fault = WorseFault(fault, result);
-                search.MarkUnchecked(candidate.LinkProofs[^1], result);
+                if (search.ReachedLeaf)
+                    search.MarkUnchecked(candidate.LinkProofs[^1], result);
+                else
+                    search.MarkUndecided(candidate.LinkProofs[^1], result.Message ?? "The chain could not be checked.", result.Fault);
             }
-            else if (search.ForRevocation && candidate.LinkProofs[^1] is { } leafProof &&
-                     result.Outcome is VerificationOutcome.MalformedCapability or VerificationOutcome.InvalidSignature)
-                search.Unread.TryAdd(leafProof, new CapabilityValidationException(result.Message ?? "The chain is malformed."));
+            else if (search.ForRevocation && (result.Outcome == VerificationOutcome.MalformedCapability ||
+                     result.Outcome == VerificationOutcome.InvalidSignature && !search.ReachedLeaf))
+                search.MarkUndecided(candidate.LinkProofs[^1], result.Message ?? "The chain is malformed.");
             (lastFailure, lastResult) = (null, result.IsValid
                 ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "The verified chain was not accepted.")
                 : result);
@@ -1989,7 +2010,7 @@ public class VerificationService : IVerificationService
                 if (search.ForRevocation && IsExpectedFailure(failure) &&
                     string.Equals(ExtractCapabilityId(rawChain[^1]), current.ParentCapability, StringComparison.Ordinal) &&
                     !(rawChain.Length == 1 && TryExtractStringValue(rawChain[0]) is not null))
-                    search.Unread.TryAdd(belowProofs.IsEmpty ? proof : belowProofs[0]!, failure);
+                    search.MarkUndecided(belowProofs.IsEmpty ? proof : belowProofs[0]!, failure.Message);
                 yield return Failed(failure, proof);
                 continue;
             }
@@ -3023,7 +3044,12 @@ public class VerificationService : IVerificationService
 
         try
         {
-            if (!CapabilityProfile.IsSupported(capability, caveats: _caveats) || !CapabilityProfile.IsSupported(explicitRoot) ||
+            if (CapabilityProfile.GetRejectionReason(capability, caveats: _caveats) is { } unsupported)
+            {
+                _logger.LogDebug("RevokeCapability denied for {CapabilityId}: {Reason}", capability.Id, unsupported);
+                return false;
+            }
+            if (!CapabilityProfile.IsSupported(explicitRoot) ||
                 !CapabilityProfile.IsSupported(signedRevocation.Capability?.EmbeddedCapability, caveats: _caveats) ||
                 !CapabilityProfile.IsSupportedProof(signedRevocation.Proof, _caveats))
                 return false;
@@ -3257,19 +3283,19 @@ public class VerificationService : IVerificationService
                 await RecordChainsAsync(all, asSigned);
             }
 
-            var unread = all.Unread; // the second walk reads every chain of the first again
+            var undecided = all.Undecided; // the second walk reads every chain of the first again
             var cut = live.Cut || all.Cut;
             // A holder can add any number of names, so what is cut short starts with the controllers of the verified parent.
             var listed = firstGranted?.Chain[^2].Controller?.Values.ToHashSet(StringComparer.Ordinal) ?? [];
-            if (firstGranted is { } granted && (cut || faults.Count > 0 || unread.Count > 0))
+            if (firstGranted is { } granted && (cut || faults.Count > 0 || undecided.Count > 0))
                 await RecordCoSignersAsync(granted.Chain, granted.LeafProof);
             if (grants.Count > 0)
-                await CheckUnreadAsync();
+                await CheckUndecidedAsync();
 
             if (grants.Count == 0)
             {
                 // A fault without its exception was logged where it happened.
-                var cause = WorstFault(faults);
+                var cause = WorstFault(faults.Values.Concat(undecided.Values));
                 if (cut)
                     _logger.LogWarning(cause,
                         "The revocation of {CapabilityId} recorded nothing: none of the first {Limit} delegation chains that its proofs name " +
@@ -3277,6 +3303,8 @@ public class VerificationService : IVerificationService
                         capability.Id, MaxChainCandidates);
                 else if (cause is not null)
                     LogFailedClosed(cause, "AuthorizeRevocationAsync failed closed for capability {CapabilityId}", capability.Id);
+                else if (outOfReach.Count > 0)
+                    LogOutOfReach(outOfReach.First());
                 return (grants, false);
             }
 
@@ -3296,7 +3324,7 @@ public class VerificationService : IVerificationService
             {
                 // Always a Warning, even for a parse error: the revoker is authorized by now, and a copy with
                 // only an omitted co-signer's proof stays usable.
-                var cause = WorstFault(faults.Where(entry => omitted.Contains(entry.Key)));
+                var cause = WorstFault(faults.Where(entry => omitted.Contains(entry.Key)).Select(entry => entry.Value));
                 if (cut)
                     _logger.LogWarning(cause,
                         "The revocation of {CapabilityId} omits a co-signer, because the proofs name more than {Limit} delegation chains: " +
@@ -3306,15 +3334,27 @@ public class VerificationService : IVerificationService
                     _logger.LogWarning(cause,
                         "The revocation of {CapabilityId} omits a co-signer that could not be checked: {Delegators}",
                         capability.Id, NamesForLog(omitted));
+                return (grants, false);
             }
 
-            return (grants, omitted.Count == 0 && await AreCoveredAsync(outOfReach));
+            foreach (var scope in outOfReach)
+            {
+                if (await IsCoveredAsync(scope))
+                    continue;
+                LogOutOfReach(scope);
+                return (grants, false);
+            }
+            return (grants, true);
+
+            void LogOutOfReach(RevocationScope scope) => _logger.LogDebug(
+                "The revocation of {CapabilityId} leaves the chain that {Delegator} closed: the signer may not revoke it, " +
+                "or a record that lapses only suspends it", capability.Id, ForLog(scope.Delegator ?? string.Empty));
 
             IEnumerable<T> ListedFirst<T>(IEnumerable<T> items, Func<T, RevocationScope?> scope)
                 => items.OrderBy(item => scope(item)?.Delegator is not { } delegator || !listed.Contains(delegator));
 
-            static Exception? WorstFault(IEnumerable<KeyValuePair<RevocationScope, VerificationResult>> faults)
-                => faults.Select(entry => entry.Value).Aggregate((VerificationResult?)null, WorseFault)?.Fault;
+            static Exception? WorstFault(IEnumerable<VerificationResult> faults)
+                => faults.Aggregate((VerificationResult?)null, WorseFault)?.Fault;
 
             // An unscoped record covers every delegator, so it is read once, not for each of them.
             async Task<bool> IsCoveredAsync(RevocationScope scope)
@@ -3322,14 +3362,6 @@ public class VerificationService : IVerificationService
                    (isRevokedOnEveryLink ??= await IsRevokedForGoodAsync(
                        [new(capability.Id, RevocationScope.Unscoped)], capability.ExpiresAt)) == true ||
                    await IsRevokedForGoodAsync([new(capability.Id, scope)], capability.ExpiresAt);
-
-            async Task<bool> AreCoveredAsync(IEnumerable<RevocationScope> scopes)
-            {
-                foreach (var scope in scopes)
-                    if (!await IsCoveredAsync(scope))
-                        return false;
-                return true;
-            }
 
             async Task RecordChainsAsync(ChainSearch search, Capability leaf)
             {
@@ -3415,19 +3447,19 @@ public class VerificationService : IVerificationService
 
                     if (link.Outcome == VerificationOutcome.CouldNotVerify)
                         all.MarkUnchecked(proof, link);
-                    unread.Remove(proof);
+                    undecided.Remove(proof);
                     if (!isKnown && ++failures == MaxChainCandidates)
                         return;
                 }
             }
 
-            // The other proofs on a chain that cannot be read in this copy. If the signature verifies, the signer made
-            // the same statements in a form that may be readable, and the holder may have that copy. If it does not,
+            // The other proofs on a chain that cannot be judged here. If the signature verifies, the signer made these
+            // statements, and they may lead to a valid chain in another copy or once an outage ends. If it does not,
             // nothing in this copy ties the proof to its signer. A holder gains no more by that than by leaving the
             // proof out, which no revocation can see either.
-            async Task CheckUnreadAsync()
+            async Task CheckUndecidedAsync()
             {
-                foreach (var (proof, failure) in unread)
+                foreach (var (proof, fault) in undecided)
                 {
                     if (!RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope) || faults.ContainsKey(scope))
                         continue;
@@ -3439,11 +3471,7 @@ public class VerificationService : IVerificationService
                     if (signature.Outcome == VerificationOutcome.CouldNotVerify)
                         all.MarkUnchecked(scope, signature);
                     else if (signature.IsValid)
-                        all.MarkUnchecked(scope, new()
-                        {
-                            Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message,
-                            Fault = new CapabilityValidationException(ForLog(failure.Message)),
-                        });
+                        all.MarkUnchecked(scope, fault);
                 }
             }
         }
