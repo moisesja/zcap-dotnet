@@ -17,6 +17,8 @@ only in these cases (see Security):
 - A date in its chain is not an `xsd:dateTime`: the `expires` of a delegated capability, or the `created` of a
   delegation proof. Examples are `23:59:59`, `2099-12-31` and `2099-12-31 00:00:00Z`. zcap formats the dates
   you pass it correctly, but a delegation without a date of its own copied the parent's string.
+- It is delegated, or has a delegated parent, without an `expires`. 6.x issued one when you delegated from a root
+  without a date. Chain verification already refused it, but `VerifyCapabilityProofAsync` did not.
 - A delegation proof in its chain carries its own `expires` that has passed or is not an `xsd:dateTime`. zcap
   never writes that member.
 
@@ -81,24 +83,27 @@ past their own `expires` or carry a null member. Delegating from a root without 
     `MalformedCapability`, as chain verification already did.
   - **Delegating from a root needs an `expires` argument.** A root has no date to inherit, so without the argument
     `DelegateCapabilityAsync` signed a capability that chain verification refused. It now throws
-    `CapabilityValidationException` before it resolves a key or signs, and so does `SignCapabilityAsync` for a
-    capability with a `parentCapability` and no `expires`. A deeper delegation still inherits its parent's date as
-    written.
+    `CapabilityValidationException` before it resolves a key or signs, even if your own `ISigningService` would
+    have added the date. `SignCapabilityAsync` does the same for a capability with a `parentCapability` and no
+    `expires`. A deeper delegation still inherits its parent's date as written.
   - Both also throw it for an `expires` that cannot be read: `SignCapabilityAsync` for the capability's own, and
     `DelegateCapabilityAsync` for its parent's. `ValidateCapabilityAsync` returns `false`.
   - `ZcapTimestamps.Parse` throws `FormatException` for such a value. `ParseOrNull`, `Capability.ExpiresAt` and
     `Proof.CreatedAt` return null, which means "unreadable", not "no limit".
 
-  To migrate, look for two things in your stored capabilities. The dates can only come from another stack, or from
-  application code that set `Expires` itself.
+  To migrate, look for two things in your stored capabilities. A date in another form can only come from another
+  stack, or from application code that set `Expires` itself.
   - **Capabilities that no longer verify.** Call `VerifyCapabilityChainDetailedAsync`. The outcome for these dates,
-    or for a missing `expires`, is `MalformedCapability` or `InvalidProofTime`, unless another proof of a set fails
-    differently. `VerifyCapabilityChainAsync` only returns `false`. Re-delegate such a capability and what was
-    delegated from it, and revoke the old one, which is still possible.
+    or for a missing `expires`, is `MalformedCapability` or `InvalidProofTime`, unless something else fails first,
+    such as an expired parent or another proof of a set. `VerifyCapabilityChainAsync` only returns `false`.
+    Re-delegate such a capability and what was delegated from it, and revoke the old one. A bad or missing date
+    does not prevent that.
   - **Every date in another form.** Verification does not find them all: a co-signed capability is `Valid` through
     one proof when only the other has such a date. This lists each `created` and `expires` in a stored capability,
     in its proofs and in its embedded parents that is not an `xsd:dateTime`. It also lists an empty `created`,
-    which counts as missing on a delegation proof. It does not list a missing `expires`, which the call above finds.
+    which counts as missing on a delegation proof, and your own members with these names, such as a caveat
+    parameter. It does not list a missing `expires`, which the call above finds. Re-delegate and revoke here too,
+    except for your own members and an empty `created` that your policy allows.
 
     ```csharp
     // using System.Text.Json; using ZcapLd.Core.Models;

@@ -120,7 +120,7 @@ public class ZcapTimestampsTests
     [InlineData("2099-12-31T23:60:00Z")]
     [InlineData("2099-12-31T00:00:00+14:01")]
     [InlineData("2099-12-31T00:00:00+13:60")]
-    // Leap seconds, one of them real. XSD has none.
+    // Leap seconds, one of them real. XSD 1.1 has none.
     [InlineData("2099-12-31T00:00:60Z")]
     [InlineData("2099-12-31T00:00:61Z")]
     [InlineData("2016-12-31T23:59:60Z")]

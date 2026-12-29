@@ -286,8 +286,8 @@ contexts give them (#185): `yyyy-MM-ddTHH:mm:ss`, an optional fraction, and an o
 One without an offset is UTC. The form is checked before .NET parses the string, because .NET fills in a
 missing part from the current date: `23:59:59` would mean today at every check. XSD also has the year 0000,
 years without four digits, the hour 24 and instants outside the UTC years 0001 to 9999 once rounded to 100 ns,
-which .NET cannot read; they are refused. The form also limits seconds to 00 to 59, as XSD does, so the answer
-for a leap second never depends on what .NET supports on a host.
+which .NET cannot read; they are refused. The form also limits seconds to 00 to 59, as XSD 1.1 does, so the
+answer for a leap second never depends on what .NET supports on a host.
 
 A string that cannot be read is refused and never means "no limit". Only `created` on a delegation proof has
 exceptions: an empty string counts as missing, and the standalone path does not check an ancestor's.

@@ -85,7 +85,7 @@ public static partial class ZcapTimestamps
         DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
 
     // [0-9] and \z, because \d also matches non-ASCII digits and $ also matches before a final newline. Seconds stop at
-    // 59, as in XSD, so the answer for a leap second never depends on what .NET supports on a host.
+    // 59, as in XSD 1.1, so the answer for a leap second never depends on what .NET supports on a host.
     [GeneratedRegex(
         @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-5][0-9](\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?\z",
         RegexOptions.CultureInvariant)]
