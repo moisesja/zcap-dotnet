@@ -515,6 +515,30 @@ public class RespelledProofRevocationTests
         (await RevokeAsync(leaf.Capability, leaf.Owner)).Should().BeTrue();
     }
 
+    // The profile refuses such a copy as a whole, before either walk (#176).
+    [Theory(DisplayName = "A copy with an expires that is not a string is neither verified nor revoked, and the original can be")]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ExpiresThatIsNotAString_RefusesTheWholeCopy(bool onTheParent, bool bobFirst)
+    {
+        var leaf = await CoSignedAsync("one parent");
+        var presented = CapabilityJson.Edit(leaf.Capability, json =>
+        {
+            var proof = json["proof"]![1]!;
+            (onTheParent ? proof["capabilityChain"]!.AsArray()[^1]!["proof"]! : proof)["expires"] = new JsonArray();
+            if (bobFirst) json["proof"] = new JsonArray(json["proof"]![1]!.DeepClone(), json["proof"]![0]!.DeepClone());
+        });
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.MalformedCapability);
+
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeFalse();
+
+        (await OutcomeAsync(leaf.Capability)).Should().Be(VerificationOutcome.Valid, "nothing is recorded for a refused copy");
+        (await RevokeAsync(leaf.Capability, leaf.Alice)).Should().BeTrue();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
     // The id of the parent is signed, so no other spelling of this chain could name the right one.
     [Fact(DisplayName = "A signed proof on a chain to another parent does not hold a revocation back")]
     public async Task ChainToAnotherParent_DoesNotWithholdSuccess()
