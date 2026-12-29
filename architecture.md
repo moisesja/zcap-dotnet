@@ -363,8 +363,8 @@ delegation-`created` checks and a delegation proof's own `expires` so removing a
 possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
 skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a
 slower clock, or a 6.x one that shares the store, still accepts that proof. Revocation therefore
-follows expired proofs, and they count toward its 16 chains. The revocation request's own
-`expires` is enforced.
+follows expired proofs too, in a second walk with its own limit of 16 chains, so that they cannot
+keep a live chain from being recorded (#195). The revocation request's own `expires` is enforced.
 A chain that is past a capability's own `expires`, or already revoked, cannot authorize a new
 revocation record.
 Revoking a root authorizes against the trusted root
@@ -452,12 +452,14 @@ it recorded and does not consume the nonce when:
 
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
   lapses before the capability expires;
-- a lookup failed: a signer's key, a controller document or a root. "Not checked" belongs to the
+- a lookup failed: a signer's key, a controller document or a root, also for a proof past its own
+  `expires`, which another verifier sharing the store may still accept. "Not checked" belongs to the
   delegator's scope. Only a record in that scope settles it, from another proof of the same
   signer, from an earlier call or from an operator, because the store key has no chain in it: the
   record then covers every chain that signer closed. A refusal on another chain settles nothing,
   since it was judged against another parent. One Warning per call names the delegators left out;
-- a walk was cut short and a delegator on the leaf is not recorded;
+- a walk was cut short, the one for expired proofs included, and a delegator on the leaf is not
+  recorded;
 - a proof names a chain that this verifier refuses to read, and its signature verifies or its key
   cannot be looked up. RDFC signs statements, not their spelling, so a holder can write a genuine
   proof in a form that is refused (the root reference as an object, an embedded parent without its

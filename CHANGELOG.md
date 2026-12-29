@@ -176,7 +176,8 @@ delegating from a delegated capability that has none.
     chains only. Every chain on which the revoker may revoke is now recorded.
   - A co-signer whose key, controller document or root could not be looked up was left out without a word to
     the revoker. The answer is now false, what could be checked is recorded, and one Warning names the
-    delegators left out. The same request can be retried.
+    delegators left out. The same request can be retried. This includes a co-signer whose proof is past its own
+    `expires`, which another verifier sharing the store may still accept.
   - The answer is also false when the capability still verifies on a chain that the revoker may not revoke, or
     when a delegator lies past the 16 chains searched.
   - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,

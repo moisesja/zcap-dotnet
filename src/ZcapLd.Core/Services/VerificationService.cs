@@ -3235,10 +3235,12 @@ public class VerificationService : IVerificationService
                     capability.Id, NamesForLog(omitted));
             }
 
-            // Only the first search decides: this verifier refuses what the second one adds. Past the limit
-            // nothing is known about the remaining chains, so every delegator on the leaf has to be covered.
-            var complete = !live.Unchecked.Keys.Any(omitted.Contains) && await AreCoveredAsync(live.OutOfReach) &&
-                (!live.Cut || await AreCoveredAsync(DelegatorScopes(capability)));
+            // An expired co-signer that could not be checked counts like any other: a verifier with a slower clock, or
+            // a 6.x one sharing the store, still accepts that proof. An expired chain that verified but is not the
+            // revoker's to revoke does not count, since this verifier refuses it. Past the limit nothing is known
+            // about the remaining chains, so every delegator on the leaf has to be covered.
+            var complete = omitted.Count == 0 && await AreCoveredAsync(live.OutOfReach) &&
+                (!(live.Cut || all.Cut) || await AreCoveredAsync(DelegatorScopes(capability)));
             return (grants, complete);
 
             static Exception? WorstFault(IEnumerable<KeyValuePair<RevocationScope, VerificationResult>> faults)
@@ -3340,7 +3342,7 @@ public class VerificationService : IVerificationService
                     }
 
                     if (link.Outcome == VerificationOutcome.CouldNotVerify)
-                        (live.Unread.ContainsKey(proof) ? live : all).MarkUnchecked(proof, link);
+                        all.MarkUnchecked(proof, link);
                     live.Unread.Remove(proof);
                     all.Unread.Remove(proof);
                     if (!isKnown && ++failures == MaxChainCandidates)
@@ -3354,31 +3356,30 @@ public class VerificationService : IVerificationService
             async Task CheckUnreadAsync()
             {
                 var checks = 0;
-                foreach (var search in all == live ? [live] : new[] { live, all })
-                    foreach (var (proof, failure) in search.Unread)
+                foreach (var (proof, failure) in live.Unread.Concat(all.Unread).DistinctBy(entry => entry.Key))
+                {
+                    if (!RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope) ||
+                        live.Unchecked.ContainsKey(scope) || all.Unchecked.ContainsKey(scope))
+                        continue;
+
+                    var fault = new VerificationResult
                     {
-                        if (!RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope) ||
-                            search.Unchecked.ContainsKey(scope) || (search != live && live.Unread.ContainsKey(proof)))
+                        Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure
+                    };
+                    if (++checks <= MaxChainCandidates)
+                    {
+                        var signature = await VerifySingleDelegationProofAsync(
+                            capability, proof, parentCapabilityOverride: null, requireParentAuthorization: false,
+                            applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
+                            signatureOnly: true);
+                        if (signature.Outcome == VerificationOutcome.CouldNotVerify)
+                            fault = signature;
+                        else if (!signature.IsValid)
                             continue;
-
-                        var fault = new VerificationResult
-                        {
-                            Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure
-                        };
-                        if (++checks <= MaxChainCandidates)
-                        {
-                            var signature = await VerifySingleDelegationProofAsync(
-                                capability, proof, parentCapabilityOverride: null, requireParentAuthorization: false,
-                                applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
-                                signatureOnly: true);
-                            if (signature.Outcome == VerificationOutcome.CouldNotVerify)
-                                fault = signature;
-                            else if (!signature.IsValid)
-                                continue;
-                        }
-
-                        search.MarkUnchecked(scope, fault);
                     }
+
+                    all.MarkUnchecked(scope, fault);
+                }
             }
         }
         catch (Exception ex)

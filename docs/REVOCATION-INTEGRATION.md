@@ -81,8 +81,7 @@ Runnable demo:
 A capability can carry the proofs of several delegators, and each is revoked under its own record.
 `RevokeCapabilityAsync` returns `false`, and the endpoint `403`, while the capability could still verify
 under one of them (#195). What the signer may revoke and the verifier could check is recorded anyway. The
-status does not tell these cases apart; the log does. The Warning can also accompany a `200`, when it names only
-delegators whose proofs have expired: this verifier refuses those anyway.
+status does not tell these cases apart; the log does.
 
 - **A co-signer could not be checked**, because a key, a controller document or a root could not be looked
   up. One Warning names the delegators: `The revocation of … omits a co-signer that could not be checked`.
@@ -101,6 +100,11 @@ delegators whose proofs have expired: this verifier refuses those anyway.
   has to revoke it.
 - **More than 16 chains.** Send the capability in parts, each with some of the proofs.
 
+A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
+verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of
+account. The valid chains are recorded in any case. If the delegator of an expired proof cannot be reached any more,
+send the copy trimmed to the valid proofs: that returns `true`.
+
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
 A parent with a controller that cannot be asked is the exception: its document might list the signer. That
 includes a controller whose DID method has only a key resolver registered, until one that implements
@@ -110,8 +114,8 @@ A resolver decides what counts as an answer. `CapabilityValidationException` wit
 the resolution errors `notFound`, `invalidDid`, `invalidDidUrl`, `methodNotSupported` and
 `representationNotSupported`, mean that the proof can never verify. A resolver that reports an outage that
 way lets a revocation succeed without that co-signer. NetDid's did:webvh resolver returns `notFound` for an
-outage too. So does a DID document that does not list the signer's key at that moment, or a root resolver that
-answers null. If either changes later, revoke again.
+outage too. A DID document that does not list the signer's key at that moment and a root resolver that returns
+null are answers as well. If one of them changes later, revoke again.
 
 ## 2. Expose Revocation in Other Ways
 

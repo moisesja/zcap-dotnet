@@ -225,7 +225,8 @@ public interface IVerificationService
     /// that delegator's proof on its own).
     /// </para>
     /// <para>
-    /// "Could not be checked" is a failed lookup of a signer's key, a controller document or a root (#195). One
+    /// "Could not be checked" is a failed lookup of a signer's key, a controller document or a root (#195), also for
+    /// a proof past its own <c>expires</c>, which a verifier with a slower clock would still accept. One
     /// Warning names the delegators left out, and the same request can be retried while it is fresh. If the
     /// outage lasts, an operator can write the missing record (<see cref="IRevocationService.RevokeAsync"/> in
     /// <see cref="RevocationScope.Delegated(string)"/>); the next request then returns true. A proof by a signer

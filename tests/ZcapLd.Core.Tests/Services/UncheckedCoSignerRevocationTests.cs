@@ -686,14 +686,125 @@ public class UncheckedCoSignerRevocationTests
         _controllers.Asked.Count(did => did == leaf.Bob).Should().Be(2);
     }
 
+    // This verifier refuses the proof for good, but a verifier with a slower clock, or a 6.x one that shares the
+    // store, does not. The rule is therefore the same as for a live co-signer.
+    [Theory(DisplayName = "An expired co-signer that cannot be checked is not reported as revoked either")]
+    [InlineData("timeout", false)]
+    [InlineData("timeout", true)]
+    [InlineData("network", false)]
+    [InlineData("controller throws", false)]
+    [InlineData("controller throws", true)]
+    public async Task ExpiredCoSignerThatCannotBeChecked_WithholdsSuccess(string fault, bool bobFirst)
+    {
+        var leaf = await CoSignedAsync();
+        await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        var full = leaf.Both(bobFirst);
+        var request = await RequestAsync(full, leaf.Alice);
+        (await OutcomeAsync(full)).Should().Be(VerificationOutcome.Valid);
+        Break(leaf.Bob, fault);
+        _log.Entries.Clear();
+
+        (await _verifier.RevokeCapabilityAsync(full, request)).Should().BeFalse();
+
+        (await OutcomeAsync(full)).Should().Be(VerificationOutcome.Revoked, "Alice was recorded, and Bob's proof has expired");
+        (await RecordAsync(full, leaf.Bob)).Should().BeNull();
+        Omissions.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.NotContain(leaf.Alice);
+        Warnings.Should().ContainSingle();
+
+        // The host is gone for good: the copy without the proof, or an operator's record, completes the revocation.
+        (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue();
+        await _revocations.RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = full.Id, Scope = RevocationScope.Delegated(leaf.Bob), RevokedBy = "did:example:operator",
+        });
+        (await _verifier.RevokeCapabilityAsync(full, request)).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "An expired co-signer is recorded once its host answers again")]
+    public async Task ExpiredCoSigner_IsRecordedAfterTheOutage()
+    {
+        var leaf = await CoSignedAsync();
+        await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        var request = await RequestAsync(leaf.Capability, leaf.Alice);
+        Break(leaf.Bob, "timeout");
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse();
+        EndOutage();
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeTrue();
+
+        (await RecordAsync(leaf.Capability, leaf.Bob)).Should().NotBeNull();
+        Warnings.Should().BeEmpty();
+    }
+
+    // Verification passes over expired proofs, so the full copy is valid however many it carries.
+    [Theory(DisplayName = "Expired proofs past the limit never keep the live chain from being recorded, and the trimmed copy completes")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManyExpiredProofs_DoNotHideTheLiveChain(bool expiredFirst)
+    {
+        var signers = Enumerable.Range(0, 3 * Limit).Select(_ => _dids.GenerateDidKey()).ToArray();
+        var leaf = await CoSignedAsync(deep: false, signers);
+        var expired = new List<Proof>();
+        foreach (var signer in signers)
+        {
+            expired.Add(await SignAsync(leaf.Capability, signer, [leaf.Capability.ParentCapability!]));
+            await ExpireAsync(leaf.Capability, signer, expired[^1]);
+            Break(signer, "timeout");
+        }
+        var full = With(leaf.Capability, expiredFirst ? [.. expired, leaf.AliceProof] : [leaf.AliceProof, .. expired]);
+        (await OutcomeAsync(full)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(full, leaf.Alice)).Should().BeFalse();
+
+        (await OutcomeAsync(full)).Should().Be(VerificationOutcome.Revoked);
+        (await RecordAsync(full, leaf.Alice)).Should().NotBeNull();
+        (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue("the copy trimmed to the live chain has nothing left to check");
+    }
+
+    [Theory(DisplayName = "One expired proof above co-signed links does not hide the live chain")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpiredProofAboveCoSignedLinks_DoesNotHideTheLiveChain(bool expiredFirst)
+    {
+        // Every level has five co-signers, so the routes through the expired proof alone exceed the limit.
+        var controllers = Enumerable.Range(0, 5).Select(_ => _dids.GenerateDidKey()).ToArray();
+        var root = await RootAsync(controllers);
+        var first = await _caps.DelegateCapabilityAsync(root, controllers, new[] { "read" }, DateTime.UtcNow.AddDays(4), controllers[0]);
+        var expired = await SignAsync(first, controllers[1], [root.Id]);
+        await ExpireAsync(first, controllers[1], expired);
+        first.Proof = ProofSet.FromValues(expiredFirst ? [expired, first.Proof!.Primary] : [first.Proof!.Primary, expired]);
+        var second = await CoSignAsync(first, 3, [root.Id, first]);
+        var third = await CoSignAsync(second, 2, [root.Id, first.Id, second]);
+        var leaf = CapabilityJson.Parse(CapabilityJson.Serialize(await _caps.DelegateCapabilityAsync(
+            third, _dids.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1), controllers[0])));
+        (await OutcomeAsync(leaf)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(leaf, controllers[2])).Should().BeTrue();
+
+        (await OutcomeAsync(leaf)).Should().Be(VerificationOutcome.Revoked);
+
+        async Task<Capability> CoSignAsync(Capability from, int days, object[] chain)
+        {
+            var next = await _caps.DelegateCapabilityAsync(from, controllers, new[] { "read" }, DateTime.UtcNow.AddDays(days), controllers[0]);
+            var proofs = new List<Proof> { next.Proof!.Primary };
+            foreach (var signer in controllers.Skip(1))
+                proofs.Add(await SignAsync(next, signer, chain));
+            next.Proof = ProofSet.FromValues(proofs.ToArray());
+            return next;
+        }
+    }
+
+    private Task ExpireAsync(Capability capability, string signer, Proof proof)
+        => ProofMemberSigner.ResignAsync(_dids, capability, signer, "expires",
+            JsonSerializer.SerializeToElement(ZcapTimestamps.Format(DateTime.UtcNow.AddMinutes(-5))), proof);
+
     [Fact(DisplayName = "A root that cannot be looked up is asked for once by each search")]
     public async Task RootThatCannotBeLookedUp_IsAskedForOnceBySearch()
     {
         var leaf = await CoSignedAsync();
         var root = leaf.Capability.ParentCapability!;
         var lapsed = await SignAsync(leaf.Capability, leaf.Alice, [root]);
-        await ProofMemberSigner.ResignAsync(_dids, leaf.Capability, leaf.Alice, "expires",
-            JsonSerializer.SerializeToElement(ZcapTimestamps.Format(DateTime.UtcNow.AddMinutes(-5))), lapsed);
+        await ExpireAsync(leaf.Capability, leaf.Alice, lapsed);
         _roots.Down[root] = new HttpRequestException("down");
 
         (await RevokeAsync(With(leaf.Capability, [lapsed, .. Enumerable.Repeat(leaf.AliceProof, 12)]), leaf.Alice)).Should().BeFalse();
