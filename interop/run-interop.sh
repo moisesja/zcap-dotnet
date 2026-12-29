@@ -33,16 +33,27 @@ grn()  { printf '\033[32m%s\033[0m\n' "$1"; }
 PASS_COUNT=0
 FAIL_COUNT=0
 
-# expect <label> <expected:PASS|FAIL> <actual_exit_code>
-# (verify commands exit 0 on PASS, non-zero on FAIL)
+# How each verifier reports a signature that does not verify: the VerificationOutcome that the .NET CLI
+# prints, and the error message of the reference library.
+DOTNET_BAD_SIGNATURE='InvalidSignature:'
+JS_BAD_SIGNATURE='"message": "Invalid signature."'
+
+# expect <label> <want> <verify command...>
+# Runs the command and prints its output. With <want> = PASS it must exit 0. Otherwise it must exit 1 and
+# its output must contain <want>, the reason for the refusal: an exit code alone would also accept a crash
+# or a refusal by another check.
 expect() {
-  local label="$1" want="$2" code="$3" got
-  if [[ "$code" -eq 0 ]]; then got="PASS"; else got="FAIL"; fi
-  if [[ "$got" == "$want" ]]; then
-    grn "  OK   $label  (got $got, expected $want)"
+  local label="$1" want="$2" out code
+  shift 2
+  out="$("$@")"
+  code=$?
+  printf '%s\n' "$out"
+  if [[ "$want" == PASS && "$code" -eq 0 ]] ||
+     [[ "$want" != PASS && "$code" -eq 1 && "$out" == *"$want"* ]]; then
+    grn "  OK   $label  (expected $want)"
     PASS_COUNT=$((PASS_COUNT + 1))
   else
-    red "  FAIL $label  (got $got, expected $want)"
+    red "  FAIL $label  (exit $code, expected $want)"
     FAIL_COUNT=$((FAIL_COUNT + 1))
   fi
 }
@@ -71,59 +82,61 @@ dotnet_cli gen-invocation "$VEC" || { red "dotnet gen-invocation failed"; exit 1
 echo "  wrote delegation + invocation, dotnet-*.json and js-*.json under interop/vectors/"
 
 cyan "== 1. OUTBOUND: @digitalbazaar/zcap verifies the dotnet RDFC capability =="
-js_verify "$VEC/dotnet-delegated.json" "$VEC/dotnet-root.json"
-expect "dotnet -> db   (delegation verifies upstream)" PASS $?
+expect "dotnet -> db   (delegation verifies upstream)" PASS \
+  js_verify "$VEC/dotnet-delegated.json" "$VEC/dotnet-root.json"
 
 cyan "== 2. INBOUND: zcap-dotnet verifies the @digitalbazaar/zcap capability =="
-dotnet_cli verify "$VEC/js-delegated.json" "$VEC/js-root.json"
-expect "db -> dotnet   (delegation verifies locally)" PASS $?
+expect "db -> dotnet   (delegation verifies locally)" PASS \
+  dotnet_cli verify "$VEC/js-delegated.json" "$VEC/js-root.json"
 
 cyan "== 3. NEGATIVE (outbound): tampered dotnet capability must be rejected by db =="
 jq '.allowedAction=["read","write"]' "$VEC/dotnet-delegated.json" > "$VEC/dotnet-delegated.tampered.json"
-js_verify "$VEC/dotnet-delegated.tampered.json" "$VEC/dotnet-root.json"
-expect "dotnet(tampered) -> db   (rejected)" FAIL $?
+expect "dotnet(tampered) -> db   (signature rejected)" "$JS_BAD_SIGNATURE" \
+  js_verify "$VEC/dotnet-delegated.tampered.json" "$VEC/dotnet-root.json"
 
 cyan "== 4. NEGATIVE (inbound): tampered db capability must be rejected by dotnet =="
 jq '.allowedAction=["read","write"]' "$VEC/js-delegated.json" > "$VEC/js-delegated.tampered.json"
-dotnet_cli verify "$VEC/js-delegated.tampered.json" "$VEC/js-root.json"
-expect "db(tampered) -> dotnet   (rejected)" FAIL $?
+expect "db(tampered) -> dotnet   (signature rejected)" "$DOTNET_BAD_SIGNATURE" \
+  dotnet_cli verify "$VEC/js-delegated.tampered.json" "$VEC/js-root.json"
 
 cyan "== 5. MULTI-LEVEL outbound: db verifies the dotnet 2-level chain [rootId, {parent}] =="
-js_verify "$VEC/dotnet-multi-l2.json" "$VEC/dotnet-multi-root.json"
-expect "dotnet -> db   (depth-2 chain verifies upstream)" PASS $?
+expect "dotnet -> db   (depth-2 chain verifies upstream)" PASS \
+  js_verify "$VEC/dotnet-multi-l2.json" "$VEC/dotnet-multi-root.json"
 
 cyan "== 6. MULTI-LEVEL inbound: zcap-dotnet verifies the db 2-level chain =="
-dotnet_cli verify "$VEC/js-multi-l2.json" "$VEC/js-multi-root.json"
-expect "db -> dotnet   (depth-2 chain verifies locally)" PASS $?
+expect "db -> dotnet   (depth-2 chain verifies locally)" PASS \
+  dotnet_cli verify "$VEC/js-multi-l2.json" "$VEC/js-multi-root.json"
 
 # ── Invocation (Data Integrity capabilityInvocation, Path A) ──
 T=https://example.com/api/items
 
 cyan "== 7. INVOCATION outbound (root): db verifies the dotnet DI invocation =="
-js_invoke_verify "$VEC/dotnet-invocation-root.json" "$VEC/dotnet-invocation-root-zcap.json" read "$T"
-expect "dotnet -> db   (root invocation verifies upstream)" PASS $?
+expect "dotnet -> db   (root invocation verifies upstream)" PASS \
+  js_invoke_verify "$VEC/dotnet-invocation-root.json" "$VEC/dotnet-invocation-root-zcap.json" read "$T"
 
 cyan "== 8. INVOCATION inbound (root): zcap-dotnet verifies the db DI invocation =="
-dotnet_cli verify-invocation "$VEC/js-invocation-root.json" "$VEC/js-invocation-root-zcap.json"
-expect "db -> dotnet   (root invocation verifies locally)" PASS $?
+expect "db -> dotnet   (root invocation verifies locally)" PASS \
+  dotnet_cli verify-invocation "$VEC/js-invocation-root.json" "$VEC/js-invocation-root-zcap.json"
 
 cyan "== 9. INVOCATION outbound (delegated): db verifies the dotnet DI invocation =="
-js_invoke_verify "$VEC/dotnet-invocation-delegated.json" "$VEC/dotnet-invocation-delegated-root.json" read "$T"
-expect "dotnet -> db   (delegated invocation verifies upstream)" PASS $?
+expect "dotnet -> db   (delegated invocation verifies upstream)" PASS \
+  js_invoke_verify "$VEC/dotnet-invocation-delegated.json" "$VEC/dotnet-invocation-delegated-root.json" read "$T"
 
 cyan "== 10. INVOCATION inbound (delegated): zcap-dotnet verifies the db DI invocation =="
-dotnet_cli verify-invocation "$VEC/js-invocation-delegated.json" "$VEC/js-invocation-delegated-root.json"
-expect "db -> dotnet   (delegated invocation verifies locally)" PASS $?
+expect "db -> dotnet   (delegated invocation verifies locally)" PASS \
+  dotnet_cli verify-invocation "$VEC/js-invocation-delegated.json" "$VEC/js-invocation-delegated-root.json"
 
+# The verifier expects the tampered action in 11 and 12. If it expected the original one, it would refuse
+# the document for the action and never check the signature.
 cyan "== 11. INVOCATION negative (outbound): tampered action must be rejected by db =="
 jq '.proof.capabilityAction="write"' "$VEC/dotnet-invocation-root.json" > "$VEC/dotnet-invocation-root.tampered.json"
-js_invoke_verify "$VEC/dotnet-invocation-root.tampered.json" "$VEC/dotnet-invocation-root-zcap.json" write "$T"
-expect "dotnet(tampered invocation) -> db   (rejected)" FAIL $?
+expect "dotnet(tampered invocation) -> db   (signature rejected)" "$JS_BAD_SIGNATURE" \
+  js_invoke_verify "$VEC/dotnet-invocation-root.tampered.json" "$VEC/dotnet-invocation-root-zcap.json" write "$T"
 
 cyan "== 12. INVOCATION negative (inbound): tampered action must be rejected by dotnet =="
 jq '.proof.capabilityAction="write"' "$VEC/js-invocation-root.json" > "$VEC/js-invocation-root.tampered.json"
-dotnet_cli verify-invocation "$VEC/js-invocation-root.tampered.json" "$VEC/js-invocation-root-zcap.json"
-expect "db(tampered invocation) -> dotnet   (rejected)" FAIL $?
+expect "db(tampered invocation) -> dotnet   (signature rejected)" "$DOTNET_BAD_SIGNATURE" \
+  dotnet_cli verify-invocation "$VEC/js-invocation-root.tampered.json" "$VEC/js-invocation-root-zcap.json" write "$T"
 
 rm -f "$VEC/dotnet-delegated.tampered.json" "$VEC/js-delegated.tampered.json" \
       "$VEC/dotnet-invocation-root.tampered.json" "$VEC/js-invocation-root.tampered.json"

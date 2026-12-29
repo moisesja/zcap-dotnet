@@ -24,9 +24,17 @@ function dotnet(...args) {
   const result = spawnSync('dotnet', [dll, ...args], {encoding: 'utf8', timeout: 30000});
   if(result.error || result.signal || ![0, 1].includes(result.status))
     throw result.error ?? new Error(result.stderr || `CLI failed: ${result.signal}`);
-  if(result.status === 1) assert.match(result.stdout, /^FAIL\n(?:MalformedCapability|AttenuationViolation|InvalidTarget|InvalidSignature):/,
-    `Negative test must be a validation denial, not a crash: ${result.stdout}`);
-  return result.status === 0;
+  return result;
+}
+// The answer of each verifier: 'PASS' or the reason for the refusal. Every negative check compares the reason,
+// because a crash or another check refuses the document too.
+function dotnetAnswer(...args) {
+  const {status, stdout} = dotnet(...args);
+  return status === 0 ? 'PASS' : /^FAIL\n(\w+):/.exec(stdout)?.[1] ?? stdout;
+}
+async function jsAnswer(verification) {
+  const {verified, error} = await verification;
+  return verified ? 'PASS' : (error.errors ?? [error]).map(e => e.message).join('; ');
 }
 const owner = await didKeyFromSeed(new Uint8Array(32).fill(1));
 const holder = await didKeyFromSeed(new Uint8Array(32).fill(2));
@@ -39,16 +47,20 @@ try {
   for(const [baseSuffix, suffix, allowed] of cases) {
     const base = 'https://example.com/profile' + baseSuffix;
     const target = base + suffix;
-    assert.ok(dotnet('gen-profile', directory, base, target));
+    assert.equal(dotnet('gen-profile', directory, base, target).status, 0);
     const dotnetRoot = read('root');
     for(const mode of [false, true]) {
-      const expected = suffix === '' || (mode && allowed);
-      check((await verifyDelegation({delegated: read('delegated'), root: dotnetRoot,
-        allowTargetAttenuation: mode})).verified, expected, `.NET → JS delegation ${target}, ${mode}`);
+      const accepted = suffix === '' || (mode && allowed);
+      check(await jsAnswer(verifyDelegation({delegated: read('delegated'), root: dotnetRoot,
+        allowTargetAttenuation: mode})), accepted ? 'PASS' : 'The "invocationTarget" in a delegated capability must ' +
+          (mode ? 'not be less restrictive than its parent.' : 'be equivalent to its parent.'),
+      `.NET → JS delegation ${target}, ${mode}`);
       for(const kind of ['root', 'delegated']) {
-        check((await verifyInvocation({securedDocument: read(kind + '-invocation'), root: dotnetRoot,
+        check(await jsAnswer(verifyInvocation({securedDocument: read(kind + '-invocation'), root: dotnetRoot,
           expectedAction: 'read', expectedTarget: target, expectedRootCapability: dotnetRoot.id,
-          allowTargetAttenuation: mode})).verified, expected, `.NET → JS ${kind} invocation ${target}, ${mode}`);
+          allowTargetAttenuation: mode})),
+        accepted ? 'PASS' : `Invocation target (${target}) does not match capability target (${base}).`,
+        `.NET → JS ${kind} invocation ${target}, ${mode}`);
       }
     }
     const root = createRootCapability({controller: owner.did, invocationTarget: base});
@@ -70,11 +82,12 @@ try {
         key: kind === 'root' ? owner.key : holder.key, roots: [root]}));
     }
     for(const mode of [false, true]) {
-      const expected = suffix === '' || (mode && allowed);
-      check(dotnet('verify', path('delegated'), path('root'), String(mode)), expected, `JS → .NET delegation ${target}, ${mode}`);
+      const accepted = suffix === '' || (mode && allowed);
+      check(dotnetAnswer('verify', path('delegated'), path('root'), String(mode)),
+        accepted ? 'PASS' : 'AttenuationViolation', `JS → .NET delegation ${target}, ${mode}`);
       for(const kind of ['root', 'delegated'])
-        check(dotnet('verify-invocation', path(kind + '-invocation'), path('root'), 'read', target, String(mode)), expected,
-          `JS → .NET ${kind} invocation ${target}, ${mode}`);
+        check(dotnetAnswer('verify-invocation', path(kind + '-invocation'), path('root'), 'read', target, String(mode)),
+          accepted ? 'PASS' : 'InvalidTarget', `JS → .NET ${kind} invocation ${target}, ${mode}`);
     }
     // Distinguish JSON-LD safe-mode failures from validly signed but unenforced restrictions.
     if(suffix === '' && baseSuffix === '') {
@@ -88,7 +101,7 @@ try {
       ]) {
         const received = {...delegated, caveat};
         write('legacy', received);
-        check(dotnet('verify', path('legacy'), path('root')), false, '.NET caveat rejection');
+        check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', '.NET caveat rejection');
         const unsigned = {...received}; delete unsigned.proof;
         await assert.rejects(() => sign(unsigned), error => {
           assert.equal(error.name, 'jsonld.ValidationError');
@@ -101,27 +114,26 @@ try {
       for(const key of ['caveat', 'https://w3id.org/security#caveat']) {
         for(const caveat of [null, [], {}, [{type: 'Unknown', value: 1}]]) {
           write('legacy', {...delegated, [key]: caveat});
-          check(dotnet('verify', path('legacy'), path('root')), false, `.NET forbidden ${key} shape`);
+          check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', `.NET forbidden ${key} shape`);
         }
         // This node is valid JSON-LD. JS signs and verifies it without enforcing its meaning;
         // .NET must refuse the capability even though its signature is authentic.
         const unsigned = {...delegated, [key]: [{id: 'urn:restriction:usage-limit-1'}]};
         delete unsigned.proof;
         const signed = await sign(unsigned);
-        check((await verifyDelegation({delegated: signed, root})).verified, true, `JS signed ${key} node`);
+        check(await jsAnswer(verifyDelegation({delegated: signed, root})), 'PASS', `JS signed ${key} node`);
         write('legacy', signed);
-        check(dotnet('verify', path('legacy'), path('root')), false, `.NET signed ${key} rejection`);
+        check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', `.NET signed ${key} rejection`);
         signed[key][0].id = 'urn:restriction:altered';
-        const tampered = await verifyDelegation({delegated: signed, root});
-        check(tampered.verified, false, 'post-signature restriction tamper rejected');
-        assert.equal(tampered.error.errors[0].message, 'Invalid signature.');
+        check(await jsAnswer(verifyDelegation({delegated: signed, root})), 'Invalid signature.',
+          'post-signature restriction tamper rejected');
       }
       const nested = {...delegated, '@nest': {caveat: [{id: 'urn:restriction:usage-limit-1'}]}};
       delete nested.proof;
       const signedNested = await sign(nested);
-      check((await verifyDelegation({delegated: signedNested, root})).verified, true, 'JS signed @nest restriction');
+      check(await jsAnswer(verifyDelegation({delegated: signedNested, root})), 'PASS', 'JS signed @nest restriction');
       write('legacy', signedNested);
-      check(dotnet('verify', path('legacy'), path('root')), false, '.NET signed @nest restriction rejection');
+      check(dotnetAnswer('verify', path('legacy'), path('root')), 'MalformedCapability', '.NET signed @nest restriction rejection');
     }
   }
   console.log(`ALL ${assertions} PROFILE CHECKS PASSED — target policies and caveat rejection.`);

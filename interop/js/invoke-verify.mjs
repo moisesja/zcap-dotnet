@@ -14,11 +14,11 @@
  * "https://example.com/api/items" (the interop defaults) if not supplied.
  *
  * Examples:
- *   # root invocation (root file IS the secured doc's root)
+ *   # root invocation
  *   node invoke-verify.mjs ../vectors/js-invocation-root.json \
- *     ../vectors/js-invocation-root.json read https://example.com/api/items
+ *     ../vectors/js-invocation-root-zcap.json read https://example.com/api/items
  *
- *   # delegated invocation (root is a separate file)
+ *   # delegated invocation
  *   node invoke-verify.mjs ../vectors/js-invocation-delegated.json \
  *     ../vectors/js-invocation-delegated-root.json
  */

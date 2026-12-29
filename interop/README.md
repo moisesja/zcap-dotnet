@@ -13,12 +13,16 @@ generates fresh signed documents, and verifies both directions with the real
 - Root/delegated DI application-document invocation, both directions.
 - Tampered invocation action rejected, both directions.
 
+The tamper checks pass only when the verifier reports an invalid signature: `InvalidSignature` from
+.NET, `Invalid signature.` from the reference library.
+
 ## Supported-profile matrix (#149)
 
 `js/profile.mjs` independently signs exact, path and query target variants in both
 stacks. It checks delegation, root invocation and delegated invocation with target
 attenuation enabled and disabled, including `/`, `?`, `&` boundaries and invalid
-prefixes. Negative .NET cases require a validation outcome, not a crashed process.
+prefixes. Each negative check names the refusal it expects from the verifier, so a crash
+or a refusal by another check fails it.
 
 Legacy built-in caveats trigger precise JavaScript JSON-LD safe-mode errors during
 signing: an undefined `maxUses` property or a relative type reference. The harness

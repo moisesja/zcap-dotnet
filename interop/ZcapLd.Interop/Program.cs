@@ -7,11 +7,24 @@ using ZcapLd.Interop;
 
 // Cross-stack interop harness CLI (zcap-dotnet side).
 //
-//   gen    <rootOut> <delegatedOut>   — emit a deterministic RDFC-1.0-signed root + delegated zcap
-//   verify <delegated> <root>         — verify a delegated capability's delegation chain (RDFC-1.0)
+//   gen <rootOut> <delegatedOut>
+//       write a root and a capability delegated from it
+//   gen-multi <rootOut> <l1Out> <l2Out>
+//       write a root and a two-level delegation chain
+//   gen-invocation <vectorsDir>
+//       write a root invocation and a delegated invocation, each with its root
+//   gen-profile <directory> <baseTarget> <target>
+//       write a root over baseTarget, with a delegation and invocations for target, even when target is not
+//       allowed under baseTarget (called by js/profile.mjs)
+//   verify <delegatedFile> <rootFile> [allowTargetAttenuation]
+//       verify the delegation chain of a capability
+//   verify-invocation <securedDocFile> <rootFile> [expectedAction] [expectedTarget] [allowTargetAttenuation]
+//       verify a capabilityInvocation proof; the defaults are "read" and the target below
 //
-// Scope: capability DELEGATION proofs only (the canonicalization interop path). Invocation interop
-// is a separate envelope concern and is out of scope here.
+// The verify commands print PASS and exit 0, or print FAIL with the VerificationOutcome and exit 1. Wrong
+// usage exits 2.
+//
+// Scope: delegation proofs and Data Integrity invocation proofs, with Ed25519Signature2020 and RDFC-1.0.
 
 const string Target = "https://example.com/api/items";
 
@@ -21,7 +34,7 @@ static byte[] Seed(byte b) => Enumerable.Repeat(b, 32).ToArray();
 
 if (args.Length == 0)
 {
-    Console.Error.WriteLine("Usage: ZcapLd.Interop <gen|verify> ...");
+    Console.Error.WriteLine("Usage: ZcapLd.Interop <gen|gen-multi|gen-invocation|gen-profile|verify|verify-invocation> ...");
     return 2;
 }
 
@@ -51,7 +64,7 @@ try
         case "verify":
             if (args.Length is < 3 or > 4)
             {
-                Console.Error.WriteLine("Usage: ZcapLd.Interop verify <delegatedFile> <rootFile>");
+                Console.Error.WriteLine("Usage: ZcapLd.Interop verify <delegatedFile> <rootFile> [allowTargetAttenuation]");
                 return 2;
             }
             return await VerifyAsync(args[1], args[2], args.Length > 3 && bool.Parse(args[3]));
@@ -67,7 +80,7 @@ try
         case "verify-invocation":
             if (args.Length is < 3 or > 6)
             {
-                Console.Error.WriteLine("Usage: ZcapLd.Interop verify-invocation <securedDocFile> <rootFile> [expectedAction] [expectedTarget]");
+                Console.Error.WriteLine("Usage: ZcapLd.Interop verify-invocation <securedDocFile> <rootFile> [expectedAction] [expectedTarget] [allowTargetAttenuation]");
                 return 2;
             }
             return await VerifyInvocationAsync(

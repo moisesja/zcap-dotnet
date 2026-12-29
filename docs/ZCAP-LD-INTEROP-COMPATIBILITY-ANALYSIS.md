@@ -20,8 +20,9 @@ and `Ed25519Signature2020` 5.4.0 in `interop/js/package.json`.
 `interop/js/profile.mjs` adds a profile matrix, signing independent target variants in each
 stack and tests exact targets, `/`, `?`, `&`, sibling-prefix errors and wrong
 query delimiters. Both verifier policy settings are exercised for delegation,
-root invocation and delegated invocation. Negative CLI checks require a validation
-outcome rather than treating any process crash as successful rejection.
+root invocation and delegated invocation. Negative checks in both scripts compare the
+reason that the verifier reports, so a crash or a refusal by another check does not count
+as the expected rejection.
 
 The profile matrix separates three behaviors. Stock JS signing rejects legacy
 `UsageCount` because `maxUses` is undefined, and `ValidWhileTrue` / `Expiration`
