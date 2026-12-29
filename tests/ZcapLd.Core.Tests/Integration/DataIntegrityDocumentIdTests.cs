@@ -123,6 +123,18 @@ public class DataIntegrityDocumentIdTests
         await ExpectUnboundIdAsync(NewVerifier(), Present(secured, ids.Fill(otherLayout)), shape + ", other layout");
     }
 
+    [Fact]
+    public async Task InvokerWithoutAuthority_IsRefusedBeforeTheIdIsChecked()
+    {
+        // The id check canonicalizes the document again, so only an authorized invoker may cause that work.
+        var holder = await HolderAsync();
+        var document = Document(new Ids().Fill("""{"id":"{A}"}"""));
+
+        await ExpectUnboundIdAsync(NewVerifier(), await holder.SignRawAsync(document), "control");
+        var stranger = await (holder with { Did = _did.GenerateDidKey() }).SignRawAsync(document);
+        (await VerifyAsync(NewVerifier(), stranger)).Outcome.Should().Be(VerificationOutcome.UnauthorizedController);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(3)]

@@ -262,6 +262,29 @@ public sealed class RevocationEndpointIntegrationTests
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
     }
 
+    [Fact]
+    public async Task Post_CapabilityOverTheCanonicalizationBudget_Returns403WithoutRecording()
+    {
+        var http = _factory.CreateClient();
+        var client = new Client();
+        var owner = client.Did.GenerateDidKey();
+        var root = await client.Capabilities.CreateRootCapabilityAsync(owner, "https://example.com/resource");
+        _factory.RootResolver.Register(root);
+        var leaf = await client.Capabilities.DelegateCapabilityAsync(
+            root, client.Did.GenerateDidKey(), ["read"], DateTime.UtcNow.AddDays(1));
+        var signed = await client.Signing.SignRevocationAsync(leaf.Id, owner, leaf.InvocationTarget);
+
+        // Every proof is valid, so only the limit refuses this body.
+        var proof = leaf.Proof!.Primary;
+        leaf.Proof = ProofSet.FromValues(Enumerable.Repeat(proof, 300));
+        (await PostRevocationAsync(http, leaf.Id, leaf, signed)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await IsRevokedAsync(Host.TestServer, leaf.Id, RevocationScope.Delegated(owner))).Should().BeFalse();
+
+        leaf.Proof = ProofSet.FromValues(Enumerable.Repeat(proof, 16));
+        (await PostRevocationAsync(http, leaf.Id, leaf, signed)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await IsRevokedAsync(Host.TestServer, leaf.Id, RevocationScope.Delegated(owner))).Should().BeTrue();
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("[]")]

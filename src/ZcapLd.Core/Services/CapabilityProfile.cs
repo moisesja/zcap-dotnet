@@ -69,11 +69,18 @@ internal static class CapabilityProfile
         => GetProofRejectionReason(proof, caveats) is null;
 
     internal static string? GetProofRejectionReason(Proof? proof, CaveatTypeRegistry? caveats = null)
-        => proof is null ? null : Validate(new Capability { Proof = proof }, caveats: caveats)?.Message;
+        => proof is null ? null : Validate(new Capability { Proof = proof }, null, caveats,
+            () => CanonicalizationBudget.AllowsProof(proof))?.Message;
 
     internal static void EnsureSupported(Capability? capability, object[]? chain = null, CaveatTypeRegistry? caveats = null)
     {
         if (Validate(capability, chain, caveats) is { } failure)
+            throw new CapabilityValidationException(failure.Message ?? RejectionMessage);
+    }
+
+    internal static void EnsureInvokedSupported(InvocationCapability? capability, CaveatTypeRegistry? caveats)
+    {
+        if (ValidateInvoked(capability, caveats) is { } failure)
             throw new CapabilityValidationException(failure.Message ?? RejectionMessage);
     }
 
@@ -94,6 +101,19 @@ internal static class CapabilityProfile
     /// unregistered caveat type, else <see cref="VerificationOutcome.MalformedCapability"/>.
     /// </summary>
     internal static VerificationResult? Validate(Capability? capability, object[]? chain = null, CaveatTypeRegistry? caveats = null)
+        // Only a proof makes a verifier canonicalize a capability, so a trusted root is not charged. The signer
+        // charges a new capability together with its new proof.
+        => Validate(capability, chain, caveats, () => capability?.Proof is null || CanonicalizationBudget.Allows(capability));
+
+    /// <summary>
+    /// The same checks for a capability inside a signed invocation. The invocation's proof covers it, so it is
+    /// charged even when it has no proof of its own.
+    /// </summary>
+    internal static VerificationResult? ValidateInvoked(InvocationCapability? capability, CaveatTypeRegistry? caveats)
+        => Validate(capability?.EmbeddedCapability, null, caveats, () => CanonicalizationBudget.Allows(capability?.EmbeddedCapability));
+
+    private static VerificationResult? Validate(
+        Capability? capability, object[]? chain, CaveatTypeRegistry? caveats, Func<bool> withinBudget)
     {
         var registry = caveats is { IsEmpty: false } ? caveats : null;
         var remaining = MaxInspectionValues;
@@ -101,7 +121,9 @@ internal static class CapabilityProfile
         try
         {
             return Check(capability, 0, capabilityLevel: true) &&
-                   (chain == null || chain.All(entry => Check(entry, 0, capabilityLevel: true)))
+                   (chain == null || chain.All(entry => Check(entry, 0, capabilityLevel: true))) &&
+                   // Last: it charges only JSON the scan has accepted.
+                   (withinBudget() || Fail(Malformed(CanonicalizationBudget.LimitMessage)))
                 ? null
                 : failure ?? Malformed(RejectionMessage);
         }

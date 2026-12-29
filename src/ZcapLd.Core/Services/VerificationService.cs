@@ -821,7 +821,7 @@ public class VerificationService : IVerificationService
 
             // The document id is the replay nonce (step 11). A relative or non-normalized id is not
             // what RDFC signs, so a captured invocation could be replayed under a new nonce (#157).
-            // Step 8a checks that the signature binds this id to this document.
+            // Step 10 checks that the signature binds this id to this document.
             var nonce = TryGetDocId(securedDocument);
             if (string.IsNullOrEmpty(nonce))
                 return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
@@ -832,6 +832,8 @@ public class VerificationService : IVerificationService
 
             var applicationDocument = securedDocument.DeepClone()!.AsObject();
             applicationDocument.Remove("proof");
+            if (CanonicalizationBudget.GetRejectionReason(applicationDocument, proof) is { } budgetReason)
+                return VerificationResult.Fail(VerificationOutcome.MalformedCapability, budgetReason);
 
             // 1a. SECURITY (forgery defense): the proof's invocation terms (capability/capabilityAction/
             // invocationTarget) are defined ONLY in the zcap/v1 context, and the proof options canonicalize
@@ -937,13 +939,6 @@ public class VerificationService : IVerificationService
             if (await VerifyInvocationProofAsync(applicationDocument, proof) is { IsValid: false } signatureFailure)
                 return signatureFailure;
 
-            // 8a. SECURITY (replay): the signature covers the document's statements, not which node the JSON
-            // puts at the top, so the same signature also verifies with the signed node moved into @included
-            // under a new id. Accept only the id the signed statements single out (GHSA-g6wg-665g-gvxc).
-            if (!_legacyProofCrypto.IsDocumentRoot(applicationDocument, proof, nonce))
-                return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
-                    $"Secured invocation document id {SignedDocumentRoot.RequirementMessage}.");
-
             // 9. The invoker's verificationMethod must be authorized for capabilityInvocation by the
             // invoked capability's controller.
             if (!await IsControllerAuthorizedAsync(
@@ -951,13 +946,21 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                     "Invoker is not authorized by the capability's controller for capabilityInvocation.");
 
-            // 10. Read the proof's own expires again: the lookups since step 2 may have been slow, and an
+            // 10. SECURITY (replay): the signature covers the document's statements, not which node the JSON
+            // puts at the top, so the same signature also verifies with the signed node moved into @included
+            // under a new id. Accept only the id the signed statements single out (GHSA-g6wg-665g-gvxc).
+            // After step 9, because it canonicalizes the document again.
+            if (!_legacyProofCrypto.IsDocumentRoot(applicationDocument, proof, nonce))
+                return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
+                    $"Secured invocation document id {SignedDocumentRoot.RequirementMessage}.");
+
+            // 10a. Read the proof's own expires again: the lookups since step 2 may have been slow, and an
             // invocation that has expired must not use up its nonce (#176).
             if (CheckInvocationProofExpires(proof) is { } expiredMeanwhile)
                 return expiredMeanwhile;
 
             // 11. Replay protection keyed on the application document id (the spec's invocation id /
-            // nonce), a normalized IRI (before step 1a) that the signature binds to this document (step 8a).
+            // nonce), a normalized IRI (before step 1a) that the signature binds to this document (step 10).
             if (await _nonceStore.TryMarkAsUsedAsync(nonce, DateTime.UtcNow.Add(_nonceWindow)))
                 return VerificationResult.Fail(VerificationOutcome.Replayed,
                     "Invocation nonce has already been used within the replay window.");
@@ -989,7 +992,7 @@ public class VerificationService : IVerificationService
 
         try
         {
-            if (CapabilityProfile.Validate(invocation.Capability?.EmbeddedCapability, caveats: _caveats) is { } invocationProfileFailure)
+            if (CapabilityProfile.ValidateInvoked(invocation.Capability, _caveats) is { } invocationProfileFailure)
                 return invocationProfileFailure;
             if (CapabilityProfile.GetProofRejectionReason(invocation.Proof, _caveats) is { } invocationProfileReason)
                 return VerificationResult.Fail(VerificationOutcome.MalformedCapability, invocationProfileReason);
@@ -3068,7 +3071,7 @@ public class VerificationService : IVerificationService
                 return false;
             }
             if (!CapabilityProfile.IsSupported(explicitRoot) ||
-                !CapabilityProfile.IsSupported(signedRevocation.Capability?.EmbeddedCapability, caveats: _caveats) ||
+                CapabilityProfile.ValidateInvoked(signedRevocation.Capability, _caveats) is not null ||
                 !CapabilityProfile.IsSupportedProof(signedRevocation.Proof, _caveats))
                 return false;
 

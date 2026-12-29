@@ -101,6 +101,12 @@ public class SigningService : ISigningService
             ProofValue = string.Empty
         };
 
+        // The verifier charges the capability and its proof together, so check them together before signing.
+        var signed = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
+        signed.Proof = proof;
+        if (!CanonicalizationBudget.Allows(signed))
+            throw new CapabilityValidationException(CanonicalizationBudget.LimitMessage);
+
         var didSigner = CreateLegacySigner(signerDid, resolvedKey, proofType);
         proof.ProofValue = await _legacyProofCrypto.CreateProofValueAsync(
             capabilityWithoutProof, proof, didSigner);
@@ -236,7 +242,7 @@ public class SigningService : ISigningService
         DateTime? createdOverride)
     {
         ArgumentNullException.ThrowIfNull(capability);
-        CapabilityProfile.EnsureSupported(capability.EmbeddedCapability, caveats: _caveats);
+        CapabilityProfile.EnsureInvokedSupported(capability, _caveats);
         if (string.IsNullOrEmpty(capabilityAction))
             throw new ArgumentException("Capability action cannot be null or empty", nameof(capabilityAction));
         if (string.IsNullOrEmpty(invocationTarget))
@@ -271,6 +277,10 @@ public class SigningService : ISigningService
             InvocationTarget = invocationTarget,
             CapabilityAction = capabilityAction,
         };
+        if (CapabilityProfile.GetProofRejectionReason(proof, _caveats) is { } profileReason)
+            throw new CapabilityValidationException(profileReason);
+        if (CanonicalizationBudget.GetRejectionReason(document, proof) is { } budgetReason)
+            throw new CapabilityValidationException(budgetReason);
 
         var didSigner = CreateLegacySigner(signerDid, resolvedKey, suite.ProofType);
         proof.ProofValue = await _legacyProofCrypto.CreateProofValueAsync(document, proof, didSigner);
@@ -315,8 +325,8 @@ public class SigningService : ISigningService
         IReadOnlyDictionary<string, JsonElement>? additionalProperties = null,
         DateTime? createdOverride = null)
     {
-        CapabilityProfile.EnsureSupported(invocation.Capability?.EmbeddedCapability, caveats: _caveats);
-        CapabilityProfile.EnsureSupported(invocation.Proof?.Capability?.EmbeddedCapability, caveats: _caveats);
+        CapabilityProfile.EnsureInvokedSupported(invocation.Capability, _caveats);
+        CapabilityProfile.EnsureInvokedSupported(invocation.Proof?.Capability, _caveats);
         if (!CanonicalIri.IsCanonical(invocation.Id))
             throw new CapabilityValidationException(
                 $"The invocation id is the replay nonce and {CanonicalIri.RequirementMessage}.");
