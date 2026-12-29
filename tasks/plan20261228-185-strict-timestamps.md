@@ -85,3 +85,47 @@ chain verification accepts on `main` is refused. Its findings, all corrected:
 A P-256 pass over the same paths and fields found nothing. The red team saw the change on 295abbc. After the rebase on
 7aaefbf, `git range-diff` shows the same changes under `src/`; only a neighbouring line differs, the caveat wrapper of
 #186.
+
+## External review of 57b0465
+
+Four changes, in new commits on top of 57b0465:
+
+1. **Refuse to issue a delegation without a date.** A root has no `expires` to inherit, so `DelegateCapabilityAsync`
+   without the argument signed a capability that every verification path refuses. An explicit `expires` still wins, and
+   a dated parent's is still inherited as written. With neither, the method throws before it resolves a key. So does
+   `SignCapabilityAsync` for a capability with a `parentCapability`; one without a parent is signed as before.
+2. **Seconds are 00 to 59 in the form itself**, as in XSD 1.1, so the answer does not depend on what .NET supports on a
+   host. Not tested on Windows.
+3. **A test for an empty `created`** that the signature covers: `Valid` by default, `InvalidProofTime` with
+   `RequireDelegationProofCreated`.
+4. **Migration text.** `VerifyCapabilityProofAsync` returns `false`; the detailed method reports the outcome. Finding
+   capabilities that no longer verify and listing every date in another form are now separate steps, because a co-signed
+   capability can be `Valid` through its other proof.
+
+- [x] Issuing checks, with key lookups and signatures counted in the test. Two older tests issued an undated delegation
+      through the service; they now sign it with the test fixture, so revoking one stays covered.
+- [x] Seconds rule, tested on the pattern directly, because .NET refuses second 60 itself on the machine used here.
+- [x] CHANGELOG, README, package README, architecture, requirements and XML docs. The examples, demo and interop code
+      already pass a date.
+- [x] Remove or weaken each new guard and watch a test fail.
+- [x] `zcap-red-team` by a fresh agent on `57b0465..ec1c328`, then every suite on the corrected commit.
+
+| Check | Result |
+| --- | --- |
+| `dotnet build ZcapLd.sln -c Release --no-incremental` | no warnings |
+| `dotnet test ZcapLd.sln -c Release` | 1860 Core and 89 ASP.NET tests pass |
+| `ZcapLd.Examples`, demo walkthrough, file-based app | 18 checks, exit 0, 12 checks |
+| `interop/run-interop.sh`, `ZcapLd.Interop.Tests` | 12 and 118 checks, 1 test |
+| Native AOT publish and run (osx-arm64) | 18 checks; the only publish warnings come from Newtonsoft.Json |
+| Tests for dates and a missing `expires`, with the source of `main` | 131 of 177 fail, without the 5 that ask the new pattern itself |
+| The same tests with the parser change alone | 59 of 182 fail |
+| 23 guards and parser rules, each removed or weakened alone | tests fail for 22; `\d` for `[0-9]` survives, as above |
+| The CHANGELOG's listing, run as published | right for clean, nested and co-signed capabilities, a proof's own `expires` and an empty `created` |
+
+Red team: with `ParentCapability` and `Expires` in every combination of missing, empty, blank and real values, nothing
+with a parent was signed without a date, and neither method resolved a key before it refused. 151,208 date strings
+read the same as at 57b0465. Two unusual ways to issue a dated delegation are now refused, and stay so: an
+application's own `ISigningService` that adds the date after `DelegateCapabilityAsync` has checked for one (the
+CHANGELOG says so), and a draft with the date in an extension member instead of `Expires`. The red team also corrected
+the migration notes: what to do with a listed date, which other members the listing includes, that an expired parent
+can be reported first, and that 6.x issued capabilities without an `expires`.
