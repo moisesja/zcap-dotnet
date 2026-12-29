@@ -23,16 +23,24 @@ and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling tha
   restore reported [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)
   (CVE-2026-128145, high) and [GHSA-vmv3-wvjp-wqpj](https://github.com/advisories/GHSA-vmv3-wvjp-wqpj)
   (moderate), and failed where warnings are errors. They now resolve to 11.0.1 and 10.0.16.
-- **Run on .NET runtime 10.0.16 or later.** CVE-2026-128145 also covers the `System.Text.Json` in the
-  10.0.0 to 10.0.15 and 11.0.0 runtimes, which zcap uses to parse untrusted capabilities and revocation
-  requests. A package update cannot fix that. Update the host, and republish self-contained and native AOT
-  applications.
+- **Run on a patched .NET runtime: 10.0.16 or later on .NET 10, 11.0.1 or later on .NET 11.**
+  CVE-2026-128145 also covers the `System.Text.Json` in the 10.0.0 to 10.0.15 and 11.0.0 runtimes, which
+  zcap uses to parse untrusted capabilities and revocation requests. A package update cannot fix that.
+  Update the host, and republish self-contained and native AOT applications.
 - **A key has one did:key string.** NetDid 5.0.0 resolves only the base58btc (`z…`) form that did:key v0.9
   lists for each key type. 6.0.1 also resolved and authorized the same key spelled in base64url, base32 or
-  base36, so a controller could pass a check that compares DID strings, such as a deny list. A chain or
-  invocation that uses another spelling is now denied, and `DidKeyResolver.ResolvePublicKeyAsync` throws
-  `CapabilityValidationException` for it. Rewrite any stored controller that uses one, and re-delegate its
-  capabilities.
+  base36, so a controller could pass a check that compares DID strings, such as a deny list. The bundled
+  `DidKeyResolver` now throws `CapabilityValidationException` for another spelling, so nothing signed under
+  one verifies. A custom `IDidResolver` keeps its own behaviour. The outcome depends on who uses the spelling:
+  - A delegator: the chain and every invocation of it return `InvalidDelegation`.
+  - The recipient: **the chain still verifies as `Valid`**, because chain verification does not resolve the
+    last controller. Its invocations return `CouldNotVerify`, as for any invoker whose key cannot be
+    resolved. Retrying does not help.
+  - A controller listed beside a base58btc one: the base58btc controller can still delegate and invoke.
+
+  To migrate, check the `controller` values of stored capabilities; verifying their chains does not find
+  every affected grant. Rewrite each did:key that does not start with `did:key:z`, and re-delegate the
+  capabilities issued by or to it.
 
 ### Changed
 

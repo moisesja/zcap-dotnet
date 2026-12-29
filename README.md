@@ -73,13 +73,15 @@ be ignored. The ILCompiler package the 10.0.100 SDK resolves for `PublishAot` ca
 GHSA-p3jp-9v83-76w9 (NU1903): use a newer 10.0.x SDK, or a `NuGetAuditSuppress` scoped to that
 advisory as in the sample's csproj.
 
-### Run on .NET runtime 10.0.16 or later
+### Run on a patched .NET runtime
+
+Use 10.0.16 or later on .NET 10, and 11.0.1 or later on .NET 11.
 
 [CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) (high, denial of service) lets
 crafted JSON consume excessive CPU in the `System.Text.Json` of the .NET 10.0.0 to 10.0.15 and 11.0.0
 runtimes. zcap parses capabilities and revocation requests from untrusted callers with that library, and
 NuGet audit does not check the runtime. Update the host, and republish self-contained and native AOT
-applications with an SDK that carries the fixed runtime, such as 10.0.405.
+applications with an SDK that carries the fixed runtime, such as 10.0.405 or 11.0.101.
 
 ## Quick Start
 
@@ -209,10 +211,12 @@ embedded parent).
 > signed revocations signed by 5.x also do not verify under 6.0 (see the CHANGELOG).
 >
 > **Breaking change (7.0.0):** the packages now require NetCrypto 2.0.0, DataProofsDotnet 3.0.0 and NetDid
-> 5.0.0, so an application that uses those directly inherits their breaking changes. A did:key is accepted
-> only in its base58btc (`z…`) form; a controller stored in another multibase must be rewritten and its
-> capabilities re-delegated. zcap's own API and proof bytes are unchanged, and other 6.x capabilities still
-> verify.
+> 5.0.0, so an application that uses those directly inherits their breaking changes. The bundled
+> `DidKeyResolver` accepts a did:key only in its base58btc (`z…`) form; a controller stored in another
+> multibase must be rewritten, and the capabilities issued by or to it re-delegated. Check the stored
+> `controller` values: a chain whose last controller uses another form still verifies, and only its
+> invocations fail (see the CHANGELOG). zcap's own API and proof bytes are unchanged, and other 6.x
+> capabilities still verify.
 
 ## Revocation Extensibility
 

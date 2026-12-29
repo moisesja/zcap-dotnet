@@ -134,8 +134,24 @@ The owner chose 7.0.0 and asked for tickets for the issues above. This replaces 
 - [x] Preflight (`docs/NUGET-RELEASE.md`) on macOS arm64, SDK 10.0.405: clean Release build with 0 warnings,
   990 of 990 tests, both packages packed at 7.0.0 (the adapter depends on Core 7.0.0), examples, revocation
   walkthrough, interop 12 + 118, AOT sample 18 of 18, file-based app 12 of 12.
-- [ ] Push and open the PR (owner's go-ahead).
+- [x] Push and open the PR (owner's go-ahead): #178.
+- [x] Review fixes, below.
 - [ ] **Decide on #175 before tagging.** A holder can hide `allowedAction` when the signed capability refers to
   its own id. The altered chain still verifies as `Valid` on this branch.
 - [ ] After merge (owner's go-ahead): tag `core-v7.0.0`, wait for nuget.org, then `aspnet-v7.0.0`. Tags
   publish to nuget.org, and a version number cannot be reused.
+
+## Review of PR #178 (2026-12-28)
+
+The review asked for two fixes. Both findings reproduced, and the owner approved the fixes below.
+
+- [x] **The tests covered only a delegator.** A chain does not resolve its last controller, so a grant to an
+  alternate did:key spelling verifies as `Valid` and fails only when that recipient invokes. Six new cases pin
+  the chain, envelope and Data Integrity outcomes; all six fail on the old pins. The changelog and README now
+  say so, name the bundled `DidKeyResolver`, and tell users to check stored `controller` values.
+- [x] **"10.0.16 or later" includes 11.0.0, which is vulnerable.** The README, package README and changelog now
+  give 10.0.16+ on .NET 10 and 11.0.1+ on .NET 11.
+- [x] Tests: 996 of 996 (907 Core, 89 ASP.NET). Still no library code changes.
+
+Decision: `CouldNotVerify` for an invoker whose key cannot be resolved stays as it is in this PR. 6.0.1 returns
+it too for a malformed did:key or an unsupported method. #179 covers a definite denial.

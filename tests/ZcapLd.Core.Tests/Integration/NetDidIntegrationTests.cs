@@ -268,6 +268,52 @@ public class NetDidIntegrationTests
         return (await new VerificationService(_resolver).VerifyCapabilityChainDetailedAsync(delegated, root)).Outcome;
     }
 
+    [Theory]
+    [MemberData(nameof(AliasSpellings))]
+    public async Task VerifyInvocation_ByARecipientInAnotherMultibase_IsDeniedThoughTheChainIsValid(
+        KeyType keyType, MultibaseEncoding encoding)
+    {
+        // Chain verification never resolves the leaf's controller, so only an invocation exposes the alias.
+        var keyPair = _keyGen.Generate(keyType);
+
+        (await VerifyInvokedBy(keyPair, MultibaseEncoding.Base58Btc)).Should().Be(
+            (VerificationOutcome.Valid, VerificationOutcome.Valid, VerificationOutcome.Valid));
+        (await VerifyInvokedBy(keyPair, encoding)).Should().Be(
+            (VerificationOutcome.Valid, VerificationOutcome.CouldNotVerify, VerificationOutcome.CouldNotVerify),
+            "an invoker whose key cannot be resolved is CouldNotVerify on both invocation paths");
+    }
+
+    private async Task<(VerificationOutcome Chain, VerificationOutcome Envelope, VerificationOutcome DataIntegrity)>
+        VerifyInvokedBy(KeyPair keyPair, MultibaseEncoding encoding)
+    {
+        const string target = "https://example.com/api/items";
+        var recipient = Spell(keyPair, encoding);
+        var keys = new InMemoryDidProvider();
+        keys.RegisterKey(recipient, keyPair.PrivateKey, keyPair.KeyType);
+        var signing = new SigningService(keys, keys);
+        var capabilities = new CapabilityService(signing);
+        var root = keys.RegisterRoot(await capabilities.CreateRootCapabilityAsync(keys.GenerateDidKey(), target));
+        var delegated = await capabilities.DelegateCapabilityAsync(
+            root, recipient, new[] { "read" }, DateTime.UtcNow.AddDays(1));
+
+        var envelope = new Invocation
+        {
+            Capability = InvocationCapability.FromCapability(delegated),
+            CapabilityAction = "read",
+            InvocationTarget = target
+        };
+        envelope.Proof = await signing.SignInvocationAsync(envelope, recipient);
+        var document = await signing.SignCapabilityInvocationAsync(
+            InvocationCapability.FromCapability(delegated), "read", target, recipient);
+
+        var verifier = new VerificationService(
+            _resolver, new RevocationService(new InMemoryRevocationStore()), new InMemoryNonceStore(), rootResolver: keys);
+        return (
+            (await verifier.VerifyCapabilityChainDetailedAsync(delegated)).Outcome,
+            (await verifier.VerifyInvocationDetailedAsync(envelope, delegated)).Outcome,
+            (await verifier.VerifyCapabilityInvocationDetailedAsync(document, "read", target)).Outcome);
+    }
+
     #endregion
 
     #region Error Handling

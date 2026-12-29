@@ -424,3 +424,14 @@
   resource clock still (injected fake), alternate the holder-controlled timestamps, then advance the clock to show
   rollover. Prove it red against the original semantics by rebuilding (the reviewer's exact outcome sequence must
   reproduce), then green.
+
+## 2026-12-28 — Vary an identifier in every role before describing its effect (PR #178 review)
+- **Reviewer correction:** the did:key spelling tests varied only the delegator, and the changelog generalized the
+  result to "a chain or invocation that uses another spelling is now denied". With the alias as the recipient the
+  chain is `Valid` and only its invocations fail, so a migration that verifies chains misses the grant.
+- **Rule — when a DID or key input changes behaviour, test it as delegator, as recipient/invoker and as an extra
+  listed controller, on the chain, envelope and Data Integrity paths, before writing the changelog.** Name the
+  outcome for each role, and name the bundled resolver when the change is the resolver's.
+- **Reviewer correction:** "runtime 10.0.16 or later" includes 11.0.0, which the same advisory lists as vulnerable.
+- **Rule — state a patched version per release line when an advisory lists more than one**, in every document that
+  repeats it.

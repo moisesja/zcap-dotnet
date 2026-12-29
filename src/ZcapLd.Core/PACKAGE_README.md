@@ -68,8 +68,8 @@ as before; under AOT an unlisted type throws `NotSupportedException`. `Capabilit
 reflection. The generated context is internal: to embed a `Capability` in your own source-generated
 DTO, keep the member a `JsonElement` and convert with
 `ZcapJsonOptions.Default.GetTypeInfo(typeof(Capability))`. The package depends on DataProofsDotnet 3.0.0
-and NetCid 1.7.0, both AOT-clean. Run on .NET runtime 10.0.16 or later: earlier 10.0 runtimes carry a
-denial-of-service defect in `System.Text.Json`
+and NetCid 1.7.0, both AOT-clean. Run on a patched .NET runtime, 10.0.16 or later on .NET 10 and 11.0.1
+or later on .NET 11: earlier ones carry a denial-of-service defect in `System.Text.Json`
 ([CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)). An AOT publish with
 `TrimmerSingleWarn=false` lists IL2026/IL3050 pairs from Newtonsoft.Json (dotNetRdf.Core's `dynamic`
 support, never reached by RDFC;
