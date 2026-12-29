@@ -114,20 +114,24 @@ public class InMemoryNonceStoreTests
         results.Count(r => r == true).Should().Be(9, "all others should be flagged as replays");
     }
 
-    [Theory(DisplayName = "An ended entry can be used again by one caller only, also while a purge runs")]
-    [InlineData(1)]
-    [InlineData(100)]
-    public async Task TryMarkAsUsed_ConcurrentReuseOfEndedNonce_OnlyOneSucceeds(int endedPerRound)
+    [Theory(DisplayName = "An ended entry can be used again by one caller only, also while a purge removes ended entries")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TryMarkAsUsed_ConcurrentReuseOfEndedNonce_OnlyOneSucceeds(bool purge)
     {
-        // Every caller reads the same ended entry. One of them replaces it, and the others must not remove
-        // the replacement. With 100 entries, the writes of each round also start a purge.
+        // Every caller reads the same ended entries. One replaces each of them, and neither the others nor a
+        // purge may remove the replacement. A round of 100 writes starts one purge. With an offset of 50 it
+        // starts halfway through the round, when it still meets ended entries.
+        const int callers = 4;
+        var perRound = purge ? 100 : 1;
+        var rounds = purge ? 10_000 : 20_000;
         var clock = new AdjustableTimeProvider();
         var store = new InMemoryNonceStore(clock);
-        const int callers = 4;
-        const int rounds = 20_000;
+        for (var i = 0; purge && i < 50; i++)
+            store.TryMarkAsUsedAsync($"offset-{i}").GetAwaiter().GetResult();
+        var ids = Enumerable.Range(0, perRound).Select(i => $"nonce-{i}").ToArray();
+        var fresh = new int[perRound];
         var usedTwice = 0;
-        var ids = Enumerable.Range(0, endedPerRound).Select(i => $"nonce-{i}").ToArray();
-        var fresh = new int[endedPerRound];
         var now = DateTime.UtcNow;
         using var barrier = new Barrier(callers, _ =>
         {
@@ -137,9 +141,9 @@ public class InMemoryNonceStoreTests
             now = now.AddMinutes(1);
             clock.Fixed = now;
         });
-        await Task.WhenAll(Enumerable.Range(0, callers).Select(_ => Task.Factory.StartNew(() =>
+        var threads = Enumerable.Range(0, callers).Select(_ => new Thread(() =>
         {
-            for (var round = 0; round < rounds / endedPerRound; round++)
+            for (var round = 0; round < rounds; round++)
             {
                 barrier.SignalAndWait();
                 for (var i = 0; i < ids.Length; i++)
@@ -150,7 +154,11 @@ public class InMemoryNonceStoreTests
             }
 
             barrier.SignalAndWait();
-        }, TaskCreationOptions.LongRunning)));
+        })).ToArray();
+        foreach (var thread in threads)
+            thread.Start();
+        foreach (var thread in threads)
+            thread.Join();
 
         usedTwice.Should().Be(0, "two callers must never both be told that a nonce is fresh");
     }

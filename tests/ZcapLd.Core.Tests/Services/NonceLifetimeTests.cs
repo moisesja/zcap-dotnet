@@ -22,6 +22,9 @@ public class NonceLifetimeTests
     private static readonly TimeSpan Margin = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan Slack = TimeSpan.FromMilliseconds(100);
 
+    /// <summary>Real time in which a test must sign and verify once, with room for a busy machine.</summary>
+    private static readonly TimeSpan Budget = TimeSpan.FromSeconds(4);
+
     public enum Path { Envelope, DataIntegrity, Revocation }
 
     private static readonly Path[] AllPaths = Enum.GetValues<Path>();
@@ -122,7 +125,7 @@ public class NonceLifetimeTests
     [Fact(DisplayName = "A replay whose lookup outlasts the window is stale and does not reach the nonce store")]
     public async Task SlowLookup_CannotBeReplayed()
     {
-        var window = TimeSpan.FromSeconds(2);
+        var window = Budget;
         var cases = new[]
         {
             (Path.Envelope, Lookup.SignerKey), (Path.Envelope, Lookup.Controller),
@@ -158,36 +161,35 @@ public class NonceLifetimeTests
         });
     }
 
-    [Fact(DisplayName = "A nonce store that answers after the window cannot admit an invocation")]
-    public async Task SlowNonceStore_CannotAdmitAStaleInvocation()
+    [Fact(DisplayName = "A store that answers after the window: an invocation is stale, a recorded revocation is done")]
+    public async Task SlowStore_AdmitsNoStaleInvocation_AndKeepsARecordedRevocation()
     {
-        await ForEachAsync([Path.Envelope, Path.DataIntegrity], async path =>
+        await ForEachAsync(AllPaths, async path =>
         {
             var bed = await Bed.CreateAsync();
-            var created = DateTime.UtcNow - VerificationService.DefaultNonceWindow + TimeSpan.FromSeconds(2);
+            var created = DateTime.UtcNow - VerificationService.DefaultNonceWindow + Budget;
             var request = await bed.SignAsync(path, created);
-            bed.Nonces.AnswerAt = created + VerificationService.DefaultNonceWindow + Slack;
+            var answerAt = created + VerificationService.DefaultNonceWindow + Slack;
+            if (path == Path.Revocation)
+                bed.Revocations.AnswerAt = answerAt;
+            else
+                bed.Nonces.AnswerAt = answerAt;
             var outcome = await request(bed.NewVerifier());
+            var revoked = await bed.IsRevokedAsync();
             return () =>
             {
                 bed.Nonces.Asked.Should().HaveCount(1, "{0}: the date was accepted when the store was asked", path);
-                outcome.Should().Be(VerificationOutcome.StaleProof, "{0}", path);
+                if (path != Path.Revocation)
+                {
+                    outcome.Should().Be(VerificationOutcome.StaleProof, "{0}", path);
+                    return;
+                }
+
+                outcome.Should().Be(VerificationOutcome.Valid, "the record was written, and the answer must say so");
+                revoked.Should().BeTrue();
+                bed.Nonces.Asked[0].End!.Value.Should().BeOnOrAfter(answerAt + VerificationService.DefaultNonceWindow + Margin);
             };
         });
-    }
-
-    [Fact(DisplayName = "A revocation that was recorded is reported as done, even when the write outlasts the window")]
-    public async Task SlowRevocationWrite_IsReportedAsDone()
-    {
-        var bed = await Bed.CreateAsync();
-        var created = DateTime.UtcNow - VerificationService.DefaultNonceWindow + TimeSpan.FromSeconds(2);
-        var request = await bed.SignAsync(Path.Revocation, created);
-        bed.Revocations.AnswerAt = created + VerificationService.DefaultNonceWindow + Slack;
-
-        (await request(bed.NewVerifier())).Should().Be(VerificationOutcome.Valid);
-        (await bed.IsRevokedAsync()).Should().BeTrue();
-        bed.Nonces.Asked.Should().ContainSingle().Which.End!.Value.Should()
-            .BeOnOrAfter(bed.Revocations.AnswerAt.Value + VerificationService.DefaultNonceWindow + Margin);
     }
 
     // ─────────────────────────── Fixture ───────────────────────────

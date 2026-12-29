@@ -67,8 +67,8 @@ public class VerificationService : IVerificationService
     /// Default tolerance for a signed proof's <c>created</c> time being in the future (clock skew between
     /// signer and verifier) before it is rejected as not-yet-valid (Issue #71). Configurable per instance
     /// via the <c>freshnessClockSkew</c> constructor parameter. The verifier also keeps a nonce for this
-    /// much longer than it needs to, or for the configured tolerance when that is larger, so the clocks of
-    /// verifiers and of a shared nonce store may differ by as much.
+    /// much longer than it needs to, or for the configured tolerance when that is larger. The clocks of
+    /// verifiers and of a shared nonce store must differ by less than that.
     /// </summary>
     public static readonly TimeSpan DefaultFreshnessClockSkew = TimeSpan.FromMinutes(1);
 
@@ -1152,32 +1152,33 @@ public class VerificationService : IVerificationService
 
     /// <summary>
     /// Validates a signed invocation/revocation proof's <c>created</c> freshness (Issue #71): it must be
-    /// present and parseable, and pass <see cref="IsFresh"/>. This bounds replay even when replay protection
-    /// is the no-op opt-out. The proof's own <c>expires</c>, when present, must be parseable and not have passed
-    /// (#176). Returns the parsed UTC instant on success; <c>null</c> means the caller must fail closed.
+    /// present and parseable, not future-dated beyond <see cref="_freshnessClockSkew"/>, and not
+    /// <see cref="IsStale"/>. This bounds replay even when replay protection is the no-op opt-out. The proof's
+    /// own <c>expires</c>, when present, must be parseable and not have passed (#176). Returns the parsed UTC
+    /// instant on success; <c>null</c> means the caller must fail closed.
     /// <para>
     /// An answer is only as good as the moment it was given. Lookups follow it, so a caller checks the same
-    /// instant again with <see cref="IsFresh"/> before it relies on the nonce store.
+    /// instant again with <see cref="IsStale"/> before it relies on the nonce store.
     /// </para>
     /// </summary>
     private DateTime? GetFreshProofCreatedUtc(Proof proof)
-        => proof.CreatedAt is { } createdUtc && IsFresh(createdUtc) && ReadProofExpiry(proof) == ProofExpiry.NotPassed
+        => proof.CreatedAt is { } createdUtc
+           && createdUtc <= DateTime.UtcNow + _freshnessClockSkew
+           && !IsStale(createdUtc)
+           && ReadProofExpiry(proof) == ProofExpiry.NotPassed
             ? createdUtc
             : null;
 
     /// <summary>
-    /// True while <paramref name="createdUtc"/> is not future-dated beyond <see cref="_freshnessClockSkew"/>
-    /// and no older than <see cref="_nonceWindow"/>, both ends included.
+    /// True once <paramref name="createdUtc"/> is older than <see cref="_nonceWindow"/>. The part of the date
+    /// check that time can change. The limit on future dates is not repeated with it: the nonce entry covers a
+    /// future date anyway, and a small correction of this clock must not refuse a request it had accepted.
     /// </summary>
-    private bool IsFresh(DateTime createdUtc)
-    {
-        var nowUtc = DateTime.UtcNow;
-        return createdUtc <= nowUtc + _freshnessClockSkew && nowUtc - createdUtc <= _nonceWindow;
-    }
+    private bool IsStale(DateTime createdUtc) => DateTime.UtcNow - createdUtc > _nonceWindow;
 
     /// <summary>
     /// When the nonce store may forget a request signed at <paramref name="createdUtc"/>. SECURITY (replay,
-    /// GHSA-hphw-92vh-mr52): <see cref="IsFresh"/> accepts the request up to and including
+    /// GHSA-hphw-92vh-mr52): the date check accepts the request up to and including
     /// <c>createdUtc + _nonceWindow</c>, and <c>createdUtc</c> may lie ahead of this clock, so an entry that
     /// ends one window after the time of use can end first. This is always later than that instant, by at
     /// least the margin. The margin covers verifiers and nonce stores whose clocks differ, so a tolerance
@@ -1202,14 +1203,14 @@ public class VerificationService : IVerificationService
     /// </summary>
     private async Task<VerificationResult?> UseInvocationNonceAsync(string nonce, DateTime createdUtc)
     {
-        if (!IsFresh(createdUtc))
+        if (IsStale(createdUtc))
             return VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
         if (await _nonceStore.TryMarkAsUsedAsync(nonce, GetNonceEntryEnd(createdUtc)))
             return VerificationResult.Fail(VerificationOutcome.Replayed,
                 "Invocation nonce has already been used within the replay window.");
-        return IsFresh(createdUtc)
-            ? null
-            : VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
+        return IsStale(createdUtc)
+            ? VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage)
+            : null;
     }
 
     /// <summary>What a proof's own <c>expires</c> says at the verifier's current time.</summary>
@@ -3157,7 +3158,7 @@ public class VerificationService : IVerificationService
 
             // The lookups may have been slow. The write comes before the nonce, so only the date keeps a
             // request that is no longer accepted from writing: read it again.
-            if (!IsFresh(createdUtc))
+            if (IsStale(createdUtc))
                 return false;
 
             // Record the revocation durably BEFORE consuming the replay nonce. If the store write
@@ -3185,7 +3186,8 @@ public class VerificationService : IVerificationService
 
             // Replay protection (nonce = request id): consumed only after the durable write
             // succeeded. A replayed id still returns false here, without undoing what it wrote. The date
-            // is not read again: the record exists, so a slow write must not be reported as a failure.
+            // is not read again: the record exists, so a slow write must not be reported as a failure. A
+            // replay whose own write outlasts the nonce entry therefore also returns true: it is recorded.
             if (await _nonceStore.TryMarkAsUsedAsync(signedRevocation.Id, GetNonceEntryEnd(createdUtc)))
                 return false;
 

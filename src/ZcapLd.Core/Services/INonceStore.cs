@@ -12,7 +12,8 @@ namespace ZcapLd.Core.Services;
 ///   <item>keeps a record until the requested end, also under memory pressure and across a restart;</item>
 ///   <item>when it replaces or removes a record that has ended, makes sure that it is still that record: another
 ///   caller may have recorded the same nonce again in between;</item>
-///   <item>throws when it cannot tell, which the verifier reports as <c>CouldNotVerify</c>.</item>
+///   <item>throws when it cannot tell. The verifier then reports <c>CouldNotVerify</c> for an invocation and
+///   <c>false</c> for a revocation.</item>
 /// </list>
 /// Verifiers that share a store need the same nonce window and clock tolerance, and clocks that differ from
 /// each other and from the store's by less than the margin described on
