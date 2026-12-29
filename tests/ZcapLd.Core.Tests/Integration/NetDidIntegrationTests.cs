@@ -279,8 +279,8 @@ public class NetDidIntegrationTests
         (await VerifyInvokedBy(keyPair, MultibaseEncoding.Base58Btc)).Should().Be(
             (VerificationOutcome.Valid, VerificationOutcome.Valid, VerificationOutcome.Valid));
         (await VerifyInvokedBy(keyPair, encoding)).Should().Be(
-            (VerificationOutcome.Valid, VerificationOutcome.CouldNotVerify, VerificationOutcome.CouldNotVerify),
-            "an invoker whose key cannot be resolved is CouldNotVerify on both invocation paths");
+            (VerificationOutcome.Valid, VerificationOutcome.InvalidSignature, VerificationOutcome.InvalidSignature),
+            "an invoker whose key can never resolve is denied for good on both invocation paths (#179)");
     }
 
     private async Task<(VerificationOutcome Chain, VerificationOutcome Envelope, VerificationOutcome DataIntegrity)>

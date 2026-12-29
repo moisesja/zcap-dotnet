@@ -19,8 +19,8 @@ namespace ZcapLd.Core.Services;
 /// Complete all registrations before handing the composite to a verifier; <see cref="Register(string, IDidResolver)"/>
 /// is not synchronized against concurrent resolution. Key resolution for a DID that no
 /// registration matches throws <see cref="CapabilityValidationException"/>, which the verifier
-/// classifies as an expected (Debug-level) failure like any other unresolvable
-/// <c>verificationMethod</c>.
+/// treats as a permanent denial (logged at Debug) like any other <c>verificationMethod</c> that can
+/// never resolve; the message names the missing registration (#179).
 /// </para>
 /// <para>
 /// The composite also implements <see cref="IVerificationRelationshipResolver"/> (Issue #148), so

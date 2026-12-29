@@ -183,8 +183,7 @@ public class VerificationService : IVerificationService
     /// <summary>
     /// Logs the cause of a fail-closed verification at a severity chosen by exception type.
     /// Expected, attacker-drivable validation/parse failures — a malformed or unbuildable
-    /// capability, an unsupported proof type, an unresolvable/malformed <c>verificationMethod</c>,
-    /// a malformed <c>proofValue</c>, malformed wire JSON — log at <see cref="LogLevel.Debug"/>, so a
+    /// capability, a malformed <c>proofValue</c>, malformed wire JSON — log at <see cref="LogLevel.Debug"/>, so a
     /// hostile client posting bad wire data cannot flood the operator's Warning channel and mask a
     /// real misconfiguration. <see cref="LogLevel.Warning"/> is reserved for genuinely unexpected
     /// faults an operator must act on: a missing canonicalizer / crypto-suite registration
@@ -196,8 +195,8 @@ public class VerificationService : IVerificationService
     /// <see cref="IDidResolver"/> implementations: a custom (e.g. network) resolver that throws its own
     /// exception type on an attacker-referenced <c>verificationMethod</c> lands at Warning rather than
     /// Debug. That is the conservative default — an unresolvable method is genuinely ambiguous (attacker
-    /// noise vs. a transient resolver outage the operator must see). The bundled <c>DidKeyResolver</c>
-    /// already maps resolution failures to <see cref="CapabilityValidationException"/> (Debug).
+    /// noise vs. a transient resolver outage the operator must see). A key that can never resolve is a
+    /// denial, not a fault, and does not reach this method (<see cref="ResolveProofKeyAsync"/>).
     /// </para>
     /// </summary>
     private void LogFailedClosed(Exception ex, string template, params object?[] args)
@@ -217,13 +216,22 @@ public class VerificationService : IVerificationService
     /// cannot flood the operator's Warning channel), matching the severity philosophy of
     /// <see cref="LogFailedClosed"/>. A <see cref="VerificationOutcome.CouldNotVerify"/> outcome was
     /// already logged with type-aware severity at the fault site by <see cref="LogFailedClosed"/>, so it
-    /// is not logged again here; a successful result is not logged. Any exception thrown by the core
+    /// is not logged again here; a successful result is not logged. The exception is a fault in one
+    /// delegation proof (<see cref="VerificationResult.Fault"/>), logged here because only the final result
+    /// shows whether it mattered: junk proofs cost at most one Warning per call, and none when another
+    /// proof decides it (#179). Any exception thrown by the core
     /// (e.g. a null-argument guard) propagates unchanged so the existing throw contract is preserved.
     /// </summary>
     private async Task<VerificationResult> LogDenial(
         Task<VerificationResult> resultTask, string operation, string? id)
     {
         var result = await resultTask;
+        if (result.Fault is { } fault)
+        {
+            LogFailedClosed(fault, "{Operation} failed closed for {SubjectId}", operation, id ?? "(null)");
+            return result with { Fault = null };
+        }
+
         if (!result.IsValid && result.Outcome != VerificationOutcome.CouldNotVerify)
         {
             _logger.LogDebug("{Operation} denied for {SubjectId}: {Outcome} — {Reason}",
@@ -309,10 +317,11 @@ public class VerificationService : IVerificationService
             // authorization, attenuation, expiry), then the ancestry that proof names is authenticated and
             // swept for revocation (#63, #158), and the first candidate passing both wins. A proof that
             // fails never vetoes another (PR #162 review); when every candidate fails the result is a
-            // revocation found on any verified route, else the last failure (Issue #70). Revocation is
-            // swept per candidate because the proof that verifies may be any of them, and a junk proof
-            // must neither hide nor force a revocation (#157).
+            // revocation found on any verified route, else a fault, since a retry may then succeed (#179),
+            // else the last failure (Issue #70). Revocation is swept per candidate because the proof that
+            // verifies may be any of them, and a junk proof must neither hide nor force a revocation (#157).
             VerificationResult? revokedResult = null;
+            VerificationResult? fault = null;
             var last = capability.Proof is null
                 ? VerificationResult.Fail(VerificationOutcome.MalformedCapability, "Delegated capability is missing a proof.")
                 : VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "No capabilityDelegation proof could be verified.");
@@ -334,6 +343,8 @@ public class VerificationService : IVerificationService
                 if (!link.IsValid)
                 {
                     last = link;
+                    if (link.Outcome == VerificationOutcome.CouldNotVerify)
+                        fault ??= link;
                     continue;
                 }
 
@@ -346,6 +357,8 @@ public class VerificationService : IVerificationService
                 if (sweepFailure is not null)
                 {
                     last = sweepFailure;
+                    if (sweepFailure.Outcome == VerificationOutcome.CouldNotVerify)
+                        fault ??= sweepFailure;
                     continue;
                 }
 
@@ -388,7 +401,7 @@ public class VerificationService : IVerificationService
                 return mayCarryCaveats ? CaveatEnforcementRequired(grants: null) : link;
             }
 
-            return revokedResult ?? last;
+            return revokedResult ?? fault ?? last;
         }
         catch (Exception ex)
         {
@@ -441,7 +454,20 @@ public class VerificationService : IVerificationService
             // controller's DID document and without emitting authorization-path logs (defense in
             // depth; also keeps a forged chain from driving the relationship resolver). The
             // invocation path (VerifyInvocationAsync) orders signature before authorization likewise.
-            var resolvedKey = await _didResolver.ResolvePublicKeyAsync(proof.VerificationMethod);
+            ResolvedKey? resolvedKey;
+            try
+            {
+                (resolvedKey, var keyDenial) = await ResolveProofKeyAsync(proof);
+                if (resolvedKey is null)
+                    return VerificationResult.Fail(VerificationOutcome.InvalidDelegation, keyDenial);
+            }
+            catch (Exception ex)
+            {
+                // The resolver failed instead of answering (#179). No caller token reaches it, so an
+                // OperationCanceledException is its own timeout, and a fault of this proof only.
+                return LinkFault(ex);
+            }
+
             var suite = ZcapSuiteCatalog.GetByProofType(proof.Type);
             if (suite == null)
             {
@@ -521,16 +547,23 @@ public class VerificationService : IVerificationService
         {
             // A single malformed/unsupported proof must not abort evaluation of the rest, so this is
             // caught here rather than at the entry point. Classify by exception type (mirroring
-            // LogFailedClosed): an expected, attacker-drivable validation/parse failure (unresolvable
-            // verificationMethod, malformed proofValue, non-spec chain shape) is an invalid delegation;
-            // an unexpected fault (missing canonicalizer/suite, transient resolver error) is
-            // "couldn't check" (Issue #64 / #70). Either way this proof is rejected; cancellation is
-            // intentionally NOT swallowed so callers can still observe it.
-            var outcome = ex is CapabilityValidationException or DelegationException
+            // LogFailedClosed): an expected, attacker-drivable validation/parse failure (malformed
+            // proofValue, non-spec chain shape) is an invalid delegation; an unexpected fault (missing
+            // canonicalizer/suite, transient root or relationship resolver error) is "couldn't check"
+            // (Issue #64 / #70). Either way this proof is rejected; cancellation is intentionally NOT
+            // swallowed so callers can still observe it.
+            return ex is CapabilityValidationException or DelegationException
                 or InvocationException or FormatException or JsonException
-                ? VerificationOutcome.InvalidDelegation
-                : VerificationOutcome.CouldNotVerify;
-            return VerificationResult.Fail(outcome, ex.Message);
+                ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, ex.Message)
+                : LinkFault(ex);
+        }
+
+        VerificationResult LinkFault(Exception ex)
+        {
+            // Debug here, for a fault that another proof makes irrelevant; the boundary logs the one that
+            // decides the call at its own severity (LogDenial).
+            _logger.LogDebug(ex, "A delegation proof of {CapabilityId} could not be checked", capability.Id);
+            return new() { Outcome = VerificationOutcome.CouldNotVerify, Message = ex.Message, Fault = ex };
         }
     }
 
@@ -795,16 +828,9 @@ public class VerificationService : IVerificationService
                     $"Action '{proof.CapabilityAction}' is not in the capability's allowedAction.");
 
             // 8. Verify the signature over the APPLICATION DOCUMENT (Path A signs the application payload,
-            // not a self-contained invocation envelope). Bind the suite (from proof.Type) to the resolved
-            // key type (Issue #68) before trusting the signature.
-            var resolvedKey = await _didResolver.ResolvePublicKeyAsync(proof.VerificationMethod);
-            var suite = ZcapSuiteCatalog.GetByProofType(proof.Type);
-            if (suite is null || !KeyTypeMatches(suite, resolvedKey))
-                return VerificationResult.Fail(VerificationOutcome.InvalidSignature,
-                    "Invocation proof suite is unknown or does not match the resolved key type.");
-            if (!_legacyProofCrypto.Verify(applicationDocument, proof, resolvedKey))
-                return VerificationResult.Fail(VerificationOutcome.InvalidSignature,
-                    "Invocation proof signature did not verify.");
+            // not a self-contained invocation envelope).
+            if (await VerifyInvocationProofAsync(applicationDocument, proof) is { IsValid: false } signatureFailure)
+                return signatureFailure;
 
             // 9. The invoker's verificationMethod must be authorized for capabilityInvocation by the
             // invoked capability's controller.
@@ -960,9 +986,9 @@ public class VerificationService : IVerificationService
                     $"Action '{invocation.CapabilityAction}' is not in the capability's allowedAction.");
 
             // 5. Verify the invocation signature
-            if (!await VerifyInvocationSignatureAsync(invocation))
-                return VerificationResult.Fail(VerificationOutcome.InvalidSignature,
-                    "Invocation proof signature did not verify.");
+            if (await VerifyInvocationProofAsync(
+                    ProofSigningPayloadBuilder.CloneInvocationWithoutProof(invocation), invocation.Proof) is { IsValid: false } signatureFailure)
+                return signatureFailure;
 
             // 6. Verify the controller is authorized
             if (!await IsControllerAuthorizedAsync(
@@ -1072,29 +1098,58 @@ public class VerificationService : IVerificationService
     }
 
     /// <summary>
-    /// Verifies the cryptographic signature on an invocation-style proof (proof-of-possession):
-    /// resolves the proof's <c>verificationMethod</c> to a public key, re-canonicalizes the
-    /// invocation-without-proof plus proof options, and checks the signature. Shared by the
-    /// invocation and signed-revocation paths. Does NOT check <c>proofPurpose</c>, authorization,
-    /// or replay — callers own those. Throws <see cref="CapabilityValidationException"/> on an
-    /// unsupported proof type (both callers wrap this in a fail-closed catch).
+    /// Verifies the signature of an invocation-style proof (proof-of-possession) over
+    /// <paramref name="documentWithoutProof"/>. Shared by both invocation paths and signed revocation, so they
+    /// report the same outcome for the same proof (#179). A proof no retry can fix is
+    /// <see cref="VerificationOutcome.InvalidSignature"/>; a resolver fault throws, and every caller fails
+    /// closed on it as <see cref="VerificationOutcome.CouldNotVerify"/>. The suite is checked first, so a proof
+    /// type nobody can verify costs no key lookup. Does NOT check <c>proofPurpose</c>, authorization, or
+    /// replay — callers own those.
     /// </summary>
-    private async Task<bool> VerifyInvocationSignatureAsync(Invocation invocation)
+    private async Task<VerificationResult> VerifyInvocationProofAsync(object documentWithoutProof, Proof proof)
     {
-        var proof = invocation.Proof!;
-        var resolvedKey = await _didResolver.ResolvePublicKeyAsync(proof.VerificationMethod);
-        var suite = ZcapSuiteCatalog.GetByProofType(proof.Type)
-            ?? throw new CapabilityValidationException(
-                $"Unsupported proof type: {proof.Type}");
+        static VerificationResult Deny(string? reason) =>
+            VerificationResult.Fail(VerificationOutcome.InvalidSignature, reason);
+
+        if (ZcapSuiteCatalog.GetByProofType(proof.Type) is not { } suite)
+            return Deny($"Unsupported invocation proof type: {proof.Type}");
+
+        var (resolvedKey, keyDenial) = await ResolveProofKeyAsync(proof);
+        if (resolvedKey is null)
+            return Deny(keyDenial);
 
         // Bind the suite (chosen from the proof's type) to the resolved key's type (Issue #68);
         // see KeyTypeMatches for the rationale and the resolver↔suite vocabulary contract.
         if (!KeyTypeMatches(suite, resolvedKey))
-            return false;
+            return Deny("Resolved key type does not match the invocation proof's suite.");
 
-        var invocationWithoutProof = ProofSigningPayloadBuilder.CloneInvocationWithoutProof(invocation);
+        return _legacyProofCrypto.Verify(documentWithoutProof, proof, resolvedKey)
+            ? VerificationResult.Valid
+            : Deny("Invocation proof signature did not verify.");
+    }
 
-        return _legacyProofCrypto.Verify(invocationWithoutProof, proof, resolvedKey);
+    /// <summary>
+    /// Resolves the key a proof names, or says why it can never have one (#179). Only a
+    /// <see cref="CapabilityValidationException"/> without an inner exception is that answer, as
+    /// <see cref="IDidResolver.ResolvePublicKeyAsync"/> documents. With one, the resolver wrapped a failure it
+    /// did not understand, so it propagates like any other fault. An empty <c>verificationMethod</c> is
+    /// answered here: resolvers throw <see cref="ArgumentException"/> for it, which would let any client log
+    /// a Warning.
+    /// </summary>
+    private async Task<(ResolvedKey? Key, string? Denial)> ResolveProofKeyAsync(Proof proof)
+    {
+        if (string.IsNullOrEmpty(proof.VerificationMethod))
+            return (null, "The proof has no verificationMethod.");
+
+        try
+        {
+            return (await _didResolver.ResolvePublicKeyAsync(proof.VerificationMethod)
+                ?? throw new InvalidOperationException("The IDidResolver returned no key."), null);
+        }
+        catch (CapabilityValidationException ex) when (ex.InnerException is null)
+        {
+            return (null, $"The proof's verificationMethod names no usable key: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -1424,9 +1479,10 @@ public class VerificationService : IVerificationService
     /// representations of the same parent), and the capability is valid when at least one delegation
     /// proof verifies together with the chain it names. Candidates are tried depth first in proof order
     /// (one per proof when every link has a single proof), at most <see cref="MaxChainCandidates"/> of
-    /// them. Returns the first chain that verifies, otherwise the last candidate's failure. When that
-    /// candidate could not be built its exception is rethrown, so a malformed single chain fails closed
-    /// exactly as it did before proof sets were searched. <paramref name="accept"/>, when given, must
+    /// them. Returns the first chain that verifies. Otherwise a chain found revoked decides, then a fault,
+    /// since a retry may succeed (#179), then the last candidate's failure, so neither a fault nor the order
+    /// of the proofs hides a revocation. When the last candidate could not be built its exception is
+    /// rethrown, so a malformed single chain fails closed exactly as it did before proof sets were searched. <paramref name="accept"/>, when given, must
     /// also hold for a verified chain (revocation: the revoker controls one of its links).
     /// </summary>
     private async Task<(VerificationResult Result, List<Capability>? Chain)> BuildAndVerifyChainAsync(
@@ -1436,6 +1492,8 @@ public class VerificationService : IVerificationService
     {
         VerificationResult? lastResult = null;
         CapabilityValidationException? lastFailure = null;
+        VerificationResult? revoked = null;
+        VerificationResult? fault = null;
         var examined = 0;
         var search = new ChainSearch();
         await foreach (var candidate in ExtendChainAsync(
@@ -1456,11 +1514,17 @@ public class VerificationService : IVerificationService
                 requireDelegatedExpires, applyCaveatPolicy);
             if (result.IsValid && (accept is null || await accept(candidate.Chain, candidate.LinkProofs, search)))
                 return (result, candidate.Chain);
+            if (result.Outcome == VerificationOutcome.Revoked)
+                revoked ??= result;
+            else if (result.Outcome == VerificationOutcome.CouldNotVerify)
+                fault ??= result;
             (lastFailure, lastResult) = (null, result.IsValid
                 ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "The verified chain was not accepted.")
                 : result);
         }
 
+        if ((revoked ?? fault) is { } decisive)
+            return (decisive, null);
         if (lastFailure is not null)
             ExceptionDispatchInfo.Throw(lastFailure);
         return (lastResult ?? VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
@@ -2524,8 +2588,13 @@ public class VerificationService : IVerificationService
                 return false;
 
             // AUTHENTICATE: the signature proves the caller holds verificationMethod's private key.
-            if (!await VerifyInvocationSignatureAsync(signedRevocation))
+            if (await VerifyInvocationProofAsync(
+                    ProofSigningPayloadBuilder.CloneInvocationWithoutProof(signedRevocation), proof) is { IsValid: false } denial)
+            {
+                _logger.LogDebug("RevokeCapability denied for {CapabilityId}: {Outcome} — {Reason}",
+                    capability.Id, denial.Outcome, denial.Message);
                 return false;
+            }
 
             // AUTHORIZE: the authenticated verificationMethod must control the capability or an
             // ancestor. AuthorizeRevocationAsync verifies the chain first (fail-closed) and names the
@@ -2685,6 +2754,8 @@ public class VerificationService : IVerificationService
 
                     return false;
                 });
+            if (result.Fault is { } fault)
+                LogFailedClosed(fault, "AuthorizeRevocationAsync failed closed for capability {CapabilityId}", capability.Id);
             return result.IsValid ? grant : null;
         }
         catch (Exception ex)
@@ -2720,6 +2791,7 @@ public class VerificationService : IVerificationService
         var accepted = linkProofs[^1]!;
         var scopes = new List<RevocationScope> { RevocationScope.ForDelegationProof(accepted) };
         var acceptedChainIds = ChainIds(accepted.CapabilityChain!);
+        Exception? fault = null;
         foreach (var proof in leaf.Proof?.DelegationProofs() ?? Enumerable.Empty<Proof>())
         {
             if (ReferenceEquals(proof, accepted) ||
@@ -2734,7 +2806,15 @@ public class VerificationService : IVerificationService
                 applyCreatedCheck: false, applyCaveatPolicy: false);
             if (verified.IsValid)
                 scopes.Add(scope);
+            else if (verified.Fault is OperationCanceledException)
+                ExceptionDispatchInfo.Throw(verified.Fault); // a timed-out lookup fails the revocation closed; retry it
+            else
+                fault ??= verified.Fault;
         }
+
+        // One entry for the call, however many proofs failed: a junk proof is not worth a Warning each.
+        if (fault is not null)
+            LogFailedClosed(fault, "The revocation of {CapabilityId} omits a co-signer whose proof could not be checked", leaf.Id);
 
         return new RevocationGrant(rootId, scopes);
     }

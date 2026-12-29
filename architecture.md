@@ -35,6 +35,13 @@ proof. `VerificationResult` carries an outcome and optional diagnostic; bool API
 return its `IsValid`. `CouldNotVerify` distinguishes infrastructure faults from
 provably invalid authority. Denials are logged at Debug; unexpected faults at Warning.
 
+A proof's key lookup is classified on its own (#179). A `CapabilityValidationException` without an
+inner exception, or an empty `verificationMethod`, means the key can never resolve: `InvalidSignature`
+for an invoker, `InvalidDelegation` for a delegator. Any other exception, or one that wraps another, is a
+fault: `CouldNotVerify`. The same exception from a root resolver, store or caveat handler is not
+reclassified. A fault in one delegation proof is logged where the call's result is decided, so a set of junk
+proofs costs at most one Warning, and none when another proof decides the call.
+
 ## Services and extension points
 
 | Service | Responsibility |
@@ -43,7 +50,7 @@ provably invalid authority. Denials are logged at Debug; unexpected faults at Wa
 | `ISigningService` | Produce proofs with consumer-provided `IDidSigner`; self-verify signatures against the resolved public key. |
 | `IVerificationService` | Check proof/controller relationships, chains, target/action/expiry policy, freshness, revocation and replay. |
 | `IDidSigner` | Sign using application-owned keys (HSM/KMS/Key Vault). No default implementation. |
-| `IDidResolver` | Resolve key material; `DidKeyResolver` uses NetDid. `CompositeDidResolver` routes key and controller-relationship checks by DID method and fails closed for key-only adapters (#148). |
+| `IDidResolver` | Resolve key material; `DidKeyResolver` uses NetDid. `CompositeDidResolver` routes key and controller-relationship checks by DID method and fails closed for key-only adapters (#148). Its exceptions decide between a denial and a fault (#179). |
 | `IVerificationRelationshipResolver` | Authorize verification methods for the controller and proof purpose. |
 | `IRootCapabilityResolver` | Resolve root trust anchors referenced by ID. Explicit-root overloads are also available. |
 | `IRevocationService` / `IRevocationStore` | Record/check verifier-owned revocation state. In-memory implementations are for local development. |
@@ -330,7 +337,9 @@ the chain walk tries at most 16 chains, this path keeps at most 16 ancestor rout
 level, and past either bound verification fails closed. The same independence holds
 through revocation: a co-signed ancestor yields one route per co-signer, each route is
 checked against its own links only, and the first unrevoked route is accepted, as the
-chain walk accepts the first unrevoked chain. Root resolvers
+chain walk accepts the first unrevoked chain. When no candidate is accepted, both paths report a
+revocation first, then a fault, then the last failure (#179): a fault never hides a revocation that
+another candidate established, and a broken proof never hides that a retry may succeed. Root resolvers
 return null for unknown ids rather than throwing, because
 revocation looks up the revoked id and a fault fails the revocation closed.
 

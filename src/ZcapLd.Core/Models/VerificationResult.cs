@@ -28,6 +28,13 @@ public sealed record VerificationResult
     /// </summary>
     public IReadOnlyList<CaveatGrant>? Caveats { get; init; }
 
+    /// <summary>
+    /// The exception behind a <see cref="VerificationOutcome.CouldNotVerify"/> that is not logged yet: one
+    /// failing proof of several may not decide the call, so the public boundary logs the fault that did
+    /// (#179) and clears this. Never visible to callers.
+    /// </summary>
+    internal Exception? Fault { get; init; }
+
     /// <summary>The shared successful result.</summary>
     public static VerificationResult Valid { get; } = new() { Outcome = VerificationOutcome.Valid };
 

@@ -165,6 +165,13 @@ adapter that resolves keys only is denied with `internalError` (logged at Warnin
 having authority inferred from key resolution. An explicit `relationshipResolver` constructor
 argument or DI registration takes precedence over what the resolver self-provides.
 
+What your adapter throws from `ResolvePublicKeyAsync` decides what a caller sees. Throw
+`CapabilityValidationException`, without an inner exception, only when the key can never resolve: the proof is
+then denied (`InvalidSignature` for an invoker, `InvalidDelegation` for a delegator). Let network, timeout and
+storage errors propagate, or pass them as the inner exception: the result is then `CouldNotVerify`, which a
+caller may retry. NetDid's did:webvh resolver reports an outage as `notFound`, so do not treat that code as
+permanent.
+
 ## Delegation Chains & Root Resolution
 
 The delegation proof's `capabilityChain` follows the W3C ZCAP-LD shape **exactly** (Issue #50): the
@@ -215,8 +222,9 @@ embedded parent).
 > `DidKeyResolver` accepts a did:key only in its base58btc (`z…`) form; a controller stored in another
 > multibase must be rewritten, and the capabilities issued by or to it re-delegated. Check the stored
 > `controller` values: a chain whose last controller uses another form still verifies, and only its
-> invocations fail (see the CHANGELOG). zcap's own API and proof bytes are unchanged, and other 6.x
-> capabilities still verify.
+> invocations fail (see the CHANGELOG). An invocation whose key can never resolve returns `InvalidSignature`
+> instead of `CouldNotVerify`, so check code that switches on the outcome. zcap's own API and proof bytes are
+> unchanged, and other 6.x capabilities still verify.
 
 ## Revocation Extensibility
 

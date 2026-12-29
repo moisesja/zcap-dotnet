@@ -131,7 +131,9 @@ dbug: ZcapLd.Core.Services.VerificationService[0]
       Verification method not authorized by controller 'did:key:z6Mk…' for CapabilityDelegation.
 ```
 
-Infrastructure faults (`CouldNotVerify`) log at `Warning` in every environment.
+An infrastructure fault, such as a DID resolver or a store that fails, logs at `Warning` in every environment.
+The outcome alone does not give the level: a root the server cannot obtain is also `CouldNotVerify`, but logs at
+`Debug`, because any client can name one.
 
 ## Keys
 

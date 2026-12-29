@@ -34,8 +34,8 @@ and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling tha
   one verifies. A custom `IDidResolver` keeps its own behaviour. The outcome depends on who uses the spelling:
   - A delegator: the chain and every invocation of it return `InvalidDelegation`.
   - The recipient: **the chain still verifies as `Valid`**, because chain verification does not resolve the
-    last controller. Its invocations return `CouldNotVerify`, as for any invoker whose key cannot be
-    resolved. Retrying does not help.
+    last controller. Its invocations return `InvalidSignature`, as for any invoker whose key can never
+    resolve (#179).
   - A controller listed beside a base58btc one: the base58btc controller can still delegate and invoke.
 
   To migrate, check the `controller` values of stored capabilities; verifying their chains does not find
@@ -44,9 +44,23 @@ and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling tha
 
 ### Changed
 
+- **An invoker's key that can never resolve is a denial, not a fault (#179).** Both invocation APIs returned
+  `CouldNotVerify`, which a caller may retry, for a malformed or unsupported did:key, a fragment that is not
+  in the DID document, a DID method with no registered resolver and an empty `verificationMethod`. They now
+  return `InvalidSignature`. An unsupported proof type returns it on the envelope path too, as it already did
+  for Data Integrity invocations. An empty `verificationMethod` no longer lets any client log a Warning.
+  `CouldNotVerify` still reports a resolver that failed. **A custom `IDidResolver` decides which one a caller
+  sees**: `CapabilityValidationException` without an inner exception is a permanent answer, and any other
+  exception, or an inner one, is a fault.
+- **A failed lookup of a delegator's key is reported and logged as a fault (#179).** A failure that the
+  resolver wrapped in `CapabilityValidationException` returned `InvalidDelegation`, and a network failure
+  returned `CouldNotVerify` without logging anything. Both now return `CouldNotVerify` and are logged once per
+  call, however many proofs fail. When no proof in a set verifies, `Revoked` is reported first, then
+  `CouldNotVerify`, then the last failure, where the order of the proofs used to decide. And a lookup that
+  times out no longer refuses a valid proof beside it in `VerifyCapabilityProofAsync`.
 - `NetCrypto` 1.7.1 → 2.0.0, `DataProofsDotnet.Core`/`Rdfc`/`Legacy` 2.0.0 → 3.0.0,
-  `NetDid.Core`/`Method.Key` 4.0.0 → 5.0.0 and `NetCid` 1.6.0 → 1.7.0. zcap's own API and code are
-  unchanged, and it verifies no BBS or BLS signatures, which is what NetCrypto 1.8.0 and 1.9.x fixed. A
+  `NetDid.Core`/`Method.Key` 4.0.0 → 5.0.0 and `NetCid` 1.6.0 → 1.7.0. The upgrade needs no change
+  to zcap's own API or code, and zcap verifies no BBS or BLS signatures, which is what NetCrypto 1.8.0 and 1.9.x fixed. A
   did:key that names a BLS key is still never an accepted signer. NetDid now checks its point with a native
   library, so on a platform without one (Windows on Arm, for example) that denial logs at Warning, not
   Debug. **An application
