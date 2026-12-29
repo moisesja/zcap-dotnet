@@ -272,6 +272,9 @@ is the verification method that signed the request, never client-asserted). The 
 is signed and must match the request body, but it is not compared with the capability or the
 verifier. Revocation requests signed by 5.x do not verify under 6.0, and vice versa.
 
+Since 7.0.0, `metadata` counts towards the verifier's inspection limits. A request with more than about
+65,500 entries cannot be signed, and `RevokeCapabilityAsync` returns `false` for it.
+
 ### Security note — a signed request binds the id, not the copy (6.0.0)
 
 A signed revocation request binds the capability id. It does not bind the capability object sent

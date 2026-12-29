@@ -73,6 +73,8 @@ public class SigningService : ISigningService
         CapabilityProfile.EnsureSupported(capability, capabilityChain, _caveats);
         if (!CanonicalIri.IsCanonical(capability.Id))
             throw new CapabilityValidationException($"Capability id {CanonicalIri.RequirementMessage}.");
+        // Only the capability being issued: parents in the chain that already refer to themselves stay usable.
+        CapabilityProfile.EnsureDoesNotNameItself(capability);
         var capabilityWithoutProof = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
         var resolvedKey = await _resolver.ResolvePublicKeyAsync(signerDid);
         var suite = ZcapSuiteCatalog.GetByKeyType(resolvedKey.KeyType)

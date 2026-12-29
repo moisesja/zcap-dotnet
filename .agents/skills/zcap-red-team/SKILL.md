@@ -31,6 +31,9 @@ decide.
 - Rewrite `allowedAction`, `expires`, `invocationTarget` or `capabilityAction` after signing.
 - Restate a signed term where the model does not read it: `@nest`, `@included`, `@graph`, a full-IRI or prefixed key,
   an inline alias, a nested object with the capability's own id.
+- Do the same to an embedded ancestor, and to the leaf and its ancestor together.
+- Swap positions: where a capability describes a second capability that refers back to it, write the second at the top
+  and nest the first.
 - Put `@context` on a proof, or leave a required context off the document.
 
 **Identifiers**

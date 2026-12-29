@@ -11,13 +11,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 Every dependency moves to its latest release, on NetCrypto 2.0.0 (#174). Proof bytes and wire forms are
 unchanged: 6.0.1 and 7.0.0 verify each other's delegations and invocations, so nothing needs re-delegating
-unless it names a did:key outside the base58btc form (see Security).
+unless it names a did:key outside the base58btc form, or refers to its own id or nests authority terms in an
+extension member (see Security).
 
-This is a major release for two reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
-and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling that 6.0.1 accepted is refused.
+This is a major release for three reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
+and NetDid, and NetCrypto 2.0.0 removes public types. A did:key spelling that 6.0.1 accepted is refused. And
+some nested objects that 6.0.1 accepted in a capability are refused.
 
 ### Security
 
+- **A holder could remove the action limit from a capability that refers to its own id (#175).** The proof covers
+  statements about the capability's id, not their position in the JSON. If the delegator signed an extension
+  member that refers to that id, such as `"publicAlias": "<own id>"`, a holder could put an object with that id
+  there and move `allowedAction` into it. The proof stayed valid, the verifier saw no limit, and the holder
+  could invoke any action the parent allows. A limited parent did not help if it also referred to its own id.
+  The standalone proof check could be shown an expired link as current in the same way. And if the delegator
+  signed a second, complete capability inside an extension member, one that refers back to the first, a holder
+  could present that one instead. 6.0.0 and 6.0.1 are affected; earlier versions were not tested. A capability
+  whose extension members never mention its own id is not affected.
+
+  Now, in every profile:
+  - Signing and verification refuse a nested object that carries the id of the capability containing it.
+  - Signing and verification refuse `allowedAction`, `invocationTarget` and `parentCapability` in any object
+    nested in a capability or proof member. **This also refuses unaltered capabilities**, such as one with an
+    extension member that describes another capability. The result is `MalformedCapability`. Trusted roots
+    follow the same two rules; a root from an `IRootCapabilityResolver` that breaks one gives `CouldNotVerify`.
+  - `SignCapabilityAsync` refuses a new capability that names its own id anywhere in its extension members, even
+    as a plain string. Caveat parameters may still hold it.
+  - A revocation's `metadata` counts towards the inspection limits (depth 64, 65,536 values), which it did not
+    before. A request with more than about 65,500 entries is refused: `SignRevocationAsync` throws
+    `CapabilityValidationException`, `RevokeCapabilityAsync` returns `false`, and the revocation endpoint answers
+    403 (or 413, as before, for a body over 1 MB). The keys are still plain data, so one may be named
+    `allowedAction`. Signed bytes do not change, and revocations already stored stay in force.
+
+  An issued capability that names its own id as a plain string keeps working: it can be invoked, delegated and
+  revoked. Only altered copies are refused, so present the original to revoke it.
+
+  **6.x verifiers still accept altered copies.** Until each verifier runs 7.0.0, look for issued capabilities
+  whose extension members contain their own id, re-delegate them without that reference, and revoke the old ones:
+  - Revoking the old id also stops altered copies with that id, on 6.x too.
+  - If an extension member describes a second capability, revoke that one's id as well. An altered copy can
+    carry it, and revoking only the first id does not stop that copy.
+  - 7.0.0 rejects a signed revocation request for a capability it refuses. If 6.x verifiers share the store,
+    write [an operator record](docs/REVOCATION-INTEGRATION.md) with `IRevocationService.RevokeAsync` instead.
 - **Vulnerable transitive packages are gone.** 6.0.1 resolved `System.Formats.Cbor` 10.0.8 (through
   DataProofsDotnet) and `Microsoft.Bcl.Cryptography` 10.0.2 (through `Microsoft.IdentityModel.Tokens`), so
   restore reported [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)

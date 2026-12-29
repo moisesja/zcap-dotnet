@@ -30,12 +30,29 @@ internal static class CapabilityProfile
     internal const string ProofContextMessage =
         "A proof may not carry its own @context: proofs are canonicalized under the document's context, so a " +
         "proof-level @context is never signed.";
+    internal const string SelfReferenceMessage =
+        "An object nested in a capability may not carry that capability's own id: it can hold signed terms, such as " +
+        "allowedAction or expires, that the verifier does not read.";
+    internal const string NestedAuthorityMessage =
+        "allowedAction, invocationTarget and parentCapability may not appear in an object nested in a capability or " +
+        "proof member: there they can hide a signed restriction or describe a second capability.";
+    internal const string OwnIdMentionMessage =
+        "A new capability may not name its own id in an extension member: a holder could move signed terms, such as " +
+        "allowedAction, under that reference.";
 
     // Expanded and prefixed forms of the zcap/v1 caveat term are never accepted: only the compact
     // key at capability level, checked against registered types, can carry a caveat.
     private static readonly HashSet<string> CaveatAliases = new(StringComparer.Ordinal)
     {
         "https://w3id.org/security#caveat", "sec:caveat"
+    };
+
+    // Terms with no use outside a capability or its proof. controller and expires are absent on purpose:
+    // a verification-method object may carry a controller, and the id rule already keeps both from being
+    // hidden from their own capability.
+    private static readonly HashSet<string> AuthorityTerms = new(StringComparer.Ordinal)
+    {
+        "allowedAction", "invocationTarget", "parentCapability"
     };
 
     internal static bool IsSupportedProof(Proof? proof, CaveatTypeRegistry? caveats = null)
@@ -51,7 +68,8 @@ internal static class CapabilityProfile
     }
 
     // Inspect capability/proof JSON, including extension data: @nest/@graph or a nested object
-    // with the capability's id can add RDF properties to that same capability. Application
+    // with the capability's id can hold RDF properties of that same capability, and an object that
+    // describes a second capability can be written as the outer one (#175). Application
     // document bodies are outside this scan. Restrict contexts to prevent alternate aliases.
     // Bounds also reject cycles in programmatically constructed capability graphs.
     internal static bool IsSupported(Capability? capability, object[]? chain = null, CaveatTypeRegistry? caveats = null)
@@ -86,7 +104,8 @@ internal static class CapabilityProfile
 
         // capabilityLevel: the value sits where a capability object belongs (the scanned capability,
         // a capabilityChain entry, an invocation's capability), the only place a caveat may appear.
-        bool Check(object? value, int depth, bool capabilityLevel = false)
+        // ownId: the id of the capability whose extension members hold the value.
+        bool Check(object? value, int depth, bool capabilityLevel = false, string? ownId = null)
         {
             if (--remaining < 0 || depth > MaxInspectionDepth)
                 return Fail(Malformed(InspectionLimitMessage));
@@ -97,11 +116,12 @@ internal static class CapabilityProfile
                     return Fail(Malformed(binding));
                 if (!CheckContext(cap.Context) ||
                     cap.AdditionalProperties?.ContainsKey("@context") == true ||
-                    !CheckCapabilityProperties(cap.AdditionalProperties, cap.Context, depth)) return false;
+                    !CheckCapabilityProperties(cap.AdditionalProperties, cap.Context, depth, cap.Id ?? string.Empty)) return false;
                 return cap.Proof == null || cap.Proof.Values.All(proof =>
                     (string.IsNullOrEmpty(proof.VerificationMethod) || CanonicalIri.IsBindable(proof.VerificationMethod) ||
                      Fail(Malformed($"verificationMethod {CanonicalIri.BindableMessage}."))) &&
-                    CheckProperties(proof.AdditionalProperties, depth + 1) &&
+                    (proof.AdditionalProperties == null ||
+                     proof.AdditionalProperties.All(member => CheckProofMember(member.Key, member.Value, depth + 1))) &&
                     (proof.CapabilityChain == null || proof.CapabilityChain.All(entry => Check(entry, depth + 1, capabilityLevel: true))) &&
                     Check(proof.Capability?.EmbeddedCapability, depth + 1, capabilityLevel: true) &&
                     // Last, once the scan has bounded the proof: DataProofs must be able to model it.
@@ -111,14 +131,19 @@ internal static class CapabilityProfile
             var json = value is JsonElement element ? element :
                 JsonSerializer.SerializeToElement(value, ZcapJsonOptions.TypeInfo<object>());
             if (json.ValueKind == JsonValueKind.Array)
-                return json.EnumerateArray().All(entry => Check(entry, depth + 1));
+                return json.EnumerateArray().All(entry => Check(entry, depth + 1, ownId: ownId));
             if (json.ValueKind != JsonValueKind.Object)
                 return true;
+
+            if (capabilityLevel)
+                ownId = json.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : string.Empty;
 
             JsonElement? caveat = null;
             JsonElement? context = null;
             foreach (var property in json.EnumerateObject())
             {
+                if (!capabilityLevel && NestedMemberFailure(property, ownId) is { } nested)
+                    return Fail(Malformed(nested));
                 if (capabilityLevel && property.Name == CaveatCodec.Property)
                     caveat = property.Value;
                 else if (capabilityLevel && property.Name == "proof")
@@ -127,7 +152,7 @@ internal static class CapabilityProfile
                     // Proof rules below; elsewhere "proof" is an ordinary member.
                     if (!CheckRawProofs(property.Value, depth + 1)) return false;
                 }
-                else if (!CheckProperty(property.Name, property.Value, depth))
+                else if (!CheckProperty(property.Name, property.Value, depth, ownId))
                     return false;
                 if (property.Name == "@context")
                     context = property.Value;
@@ -136,9 +161,9 @@ internal static class CapabilityProfile
             return caveat is not { } caveatValue || CheckCaveat(caveatValue, context);
         }
 
-        // A proof reached as JSON: an embedded ancestor's proof or proof array on the wire. The same rules
-        // as a typed Proof (#159 review): no @context of its own (it is never signed), capabilityChain
-        // entries and an embedded capability are capability-level, every other member is ordinary.
+        // A proof reached as JSON: an embedded ancestor's proof or proof array on the wire. As in a typed Proof
+        // (#159 review), capabilityChain entries and an embedded capability are capability-level. Every other
+        // member goes through CheckProofMember, which both forms share.
         bool CheckRawProofs(JsonElement value, int depth)
         {
             if (--remaining < 0 || depth > MaxInspectionDepth)
@@ -150,8 +175,6 @@ internal static class CapabilityProfile
 
             foreach (var member in value.EnumerateObject())
             {
-                if (member.Name == "@context")
-                    return Fail(Malformed(ProofContextMessage));
                 if (member.Name == "capabilityChain" && member.Value.ValueKind == JsonValueKind.Array)
                 {
                     if (!member.Value.EnumerateArray().All(entry => Check(entry, depth + 1, capabilityLevel: true)))
@@ -161,7 +184,7 @@ internal static class CapabilityProfile
                 {
                     if (!Check(member.Value, depth + 1, capabilityLevel: true)) return false;
                 }
-                else if (!CheckProperty(member.Name, member.Value, depth))
+                else if (!CheckProofMember(member.Name, member.Value, depth))
                 {
                     return false;
                 }
@@ -170,7 +193,33 @@ internal static class CapabilityProfile
             return true;
         }
 
-        bool CheckCapabilityProperties(Dictionary<string, JsonElement>? properties, object? context, int depth)
+        // One proof member, for a typed proof's extensions and for a proof on the wire, so that these rules cannot
+        // differ between the two forms (#175 review). A proof carries no @context of its own: it is canonicalized
+        // under the document's, so one on the wire is unsigned under RDFC (DataProofs replaces it) and unread, and is
+        // refused (#159 review). A revocation's metadata is a JSON literal under the revocation context: its member
+        // names are data, not JSON-LD keys, but its values count towards the inspection limits. A capability may not
+        // use that context, so in a delegation proof the member is an undefined term and DataProofs refuses the proof.
+        bool CheckProofMember(string name, JsonElement value, int depth) => name switch
+        {
+            "@context" => Fail(Malformed(ProofContextMessage)),
+            Proof.RevocationMetadataField => value.ValueKind == JsonValueKind.Object && CheckLiteral(value, depth + 1),
+            _ => CheckProperty(name, value, depth),
+        };
+
+        // A JSON literal: only the inspection limits apply.
+        bool CheckLiteral(JsonElement value, int depth)
+        {
+            if (--remaining < 0 || depth > MaxInspectionDepth)
+                return Fail(Malformed(InspectionLimitMessage));
+            return value.ValueKind switch
+            {
+                JsonValueKind.Object => value.EnumerateObject().All(member => CheckLiteral(member.Value, depth + 1)),
+                JsonValueKind.Array => value.EnumerateArray().All(entry => CheckLiteral(entry, depth + 1)),
+                _ => true,
+            };
+        }
+
+        bool CheckCapabilityProperties(Dictionary<string, JsonElement>? properties, object? context, int depth, string ownId)
         {
             if (properties is null) return true;
             foreach (var (name, value) in properties)
@@ -179,7 +228,7 @@ internal static class CapabilityProfile
                 {
                     if (!CheckCaveat(value, context)) return false;
                 }
-                else if (!CheckProperty(name, value, depth))
+                else if (!CheckProperty(name, value, depth, ownId))
                 {
                     return false;
                 }
@@ -187,19 +236,7 @@ internal static class CapabilityProfile
             return true;
         }
 
-        // Proof extensions. A proof carries no @context of its own: it is canonicalized under the
-        // document's, so one on the wire is unsigned under RDFC (DataProofs replaces it) and unread, and
-        // is refused (#159 review). A revocation's metadata is a JSON literal under the revocation
-        // context: its member names are data, not JSON-LD keys.
-        bool CheckProperties(Dictionary<string, JsonElement>? properties, int depth)
-            => properties == null || properties.All(property =>
-                property.Key == "@context"
-                    ? Fail(Malformed(ProofContextMessage))
-                    : property.Key == Proof.RevocationMetadataField
-                        ? property.Value.ValueKind == JsonValueKind.Object
-                        : CheckProperty(property.Key, property.Value, depth));
-
-        bool CheckProperty(string name, JsonElement value, int depth)
+        bool CheckProperty(string name, JsonElement value, int depth, string? ownId = null)
         {
             if (name == CaveatCodec.Property || CaveatAliases.Contains(name)) return false;
             // A JSON-LD keyword or an IRI used as a key restates a term the model does not read:
@@ -209,7 +246,7 @@ internal static class CapabilityProfile
             if (name.Contains(':') || (name.StartsWith('@') && name != "@context"))
                 return Fail(Malformed(KeywordKeyMessage));
             if (registry is not null && !IsAllowedUnderCaveatProfile(name, value)) return false;
-            return name == "@context" ? CheckContext(value) : Check(value, depth + 1);
+            return name == "@context" ? CheckContext(value) : Check(value, depth + 1, ownId: ownId);
         }
 
         // With caveats enabled the scanned JSON may not reach caveat vocabulary any other way: no
@@ -259,6 +296,49 @@ internal static class CapabilityProfile
             failure ??= result;
             return false;
         }
+    }
+
+    // RDFC signs statements, not positions (#175). Where the signed JSON refers to the capability's id, a holder
+    // can put an object with that id and move signed terms into it; the bytes stay the same and the model no
+    // longer sees them. And an object that describes a second capability can change places with the outer one.
+    // DataProofs refuses an IRI it would respell, so an exact comparison finds every object for the same node.
+    private static string? NestedMemberFailure(JsonProperty member, string? ownId)
+    {
+        if (ownId is not null && member.Name == "id" && member.Value.ValueKind == JsonValueKind.String &&
+            member.Value.ValueEquals(ownId))
+            return SelfReferenceMessage;
+        return AuthorityTerms.Contains(member.Name) ? NestedAuthorityMessage : null;
+    }
+
+    /// <summary>
+    /// Refuses to issue a capability that names its own id in an extension member, at any depth. Only a new
+    /// capability is held to this: one already issued with a plain reference verifies, but 6.x verifiers accept
+    /// altered copies of it. Caveat parameters are JSON literals, where the id is not a reference.
+    /// </summary>
+    internal static void EnsureDoesNotNameItself(Capability capability)
+    {
+        bool named;
+        try
+        {
+            named = capability.AdditionalProperties?.Any(
+                member => member.Key != CaveatCodec.Property && Names(member.Value)) == true;
+        }
+        catch (InvalidOperationException ex)
+        {
+            // A string that is not valid UTF-16 cannot be compared, nor signed.
+            throw new CapabilityValidationException($"Capability JSON could not be inspected safely: {ex.Message}");
+        }
+
+        if (named)
+            throw new CapabilityValidationException(OwnIdMentionMessage);
+
+        bool Names(JsonElement value) => value.ValueKind switch
+        {
+            JsonValueKind.String => value.ValueEquals(capability.Id),
+            JsonValueKind.Array => value.EnumerateArray().Any(Names),
+            JsonValueKind.Object => value.EnumerateObject().Any(member => Names(member.Value)),
+            _ => false,
+        };
     }
 
     // Fields RDFC would silently drop (or normalize) cannot be trusted: a malformed id removes the

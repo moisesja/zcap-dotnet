@@ -84,7 +84,9 @@ The rules below refuse all of these first, with a specific outcome:
    In this domain dotNetRDF's JSON literal equals RFC 8785, so two different values never sign
    alike. Other stacks that implement JSON-LD 1.1 `@json` produce the same bytes.
 4. Scanned capability and proof JSON may not contain a key with `:` or a keyword other than
-   `@context`, in any profile. With a registry configured, it may not contain a key named after a
+   `@context`, in any profile. Nor may an object nested in it carry the id of the capability that
+   contains it, or an `allowedAction`, `invocationTarget` or `parentCapability`. Caveat parameters
+   are JSON literals, so these rules do not apply inside them. With a registry configured, it may not contain a key named after a
    caveat type, or a `type` naming a caveat type outside a caveat entry. `sec:caveat` and the full
    caveat IRI are always rejected.
 5. Parameter names may not be `id`, `type`, or a term of the zcap or supported suite contexts.

@@ -93,7 +93,11 @@ The bounded scan includes capability/proof extension JSON: `@nest`, `@graph`,
 `@included` and objects sharing the capability ID can otherwise add the same RDF
 predicate. Keys that are JSON-LD keywords (other than `@context`) or IRIs are refused
 in every profile, because they can restate `allowedAction` or `expires` where the
-verifier's model does not read them. Capability and proof contexts are limited to zcap/v1 and supported suite
+verifier's model does not read them. For the same reason, a nested object may not carry
+the id of the capability that contains it, and `allowedAction`, `invocationTarget` and
+`parentCapability` may appear only on a capability or its proof. Signing also refuses a new
+capability that names its own id in an extension member; verification accepts that as a
+plain string. `RestatedTermTests` covers these rules. Capability and proof contexts are limited to zcap/v1 and supported suite
 contexts; inline aliases and unrelated offline vocabularies are refused even by
 signing and standalone proof verification. This is a deliberate profile restriction.
 Reserved caveat/context keys inside proof extensions are screened at signing too.
