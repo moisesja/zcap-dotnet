@@ -157,6 +157,44 @@ public class InvokerKeyOutcomeTests
     [Theory]
     [InlineData(Path.Envelope)]
     [InlineData(Path.DataIntegrity)]
+    public async Task NativeLibraryDoesNotLoad_IsCouldNotVerify_ForAKeyThatIsFine(Path path)
+    {
+        // NetDid reports this as internalError in the resolution metadata, beside answers such as invalidDid.
+        var keys = new UnloadableKeyGenerator();
+        var resolver = new DidKeyResolver(new NetDid.Method.Key.DidKeyMethod(keys));
+        var invoker = RegisterRealDidKey();
+        var invoke = await InvokeAsync(path, await GrantToAsync(invoker), invoker);
+        var verifier = new VerificationService(resolver, new RevocationService(_revocations), _nonces, nonceWindow: null,
+            logger: _log, relationshipResolver: new DidKeyResolver(), rootResolver: _roots);
+
+        // Only the invoker's lookup fails: the delegator's comes first and is let through.
+        keys.LoadedFor = 1;
+        var result = await invoke(verifier);
+
+        result.Outcome.Should().Be(VerificationOutcome.CouldNotVerify, result.Message);
+        _log.Entries.Should().ContainSingle().Which.Level.Should().Be(LogLevel.Warning);
+        _nonces.Writes.Should().Be(0);
+
+        keys.LoadedFor = int.MaxValue;
+        (await invoke(verifier)).Outcome.Should().Be(VerificationOutcome.Valid);
+    }
+
+    /// <summary>Derives the X25519 key of a did:key document <see cref="LoadedFor"/> times, then fails to load.</summary>
+    private sealed class UnloadableKeyGenerator : IKeyGenerator
+    {
+        public int LoadedFor { get; set; }
+
+        public KeyPair Generate(KeyType keyType) => KeyGen.Generate(keyType);
+        public KeyPair FromPrivateKey(KeyType keyType, ReadOnlySpan<byte> privateKey) => KeyGen.FromPrivateKey(keyType, privateKey);
+        public PublicKeyReference FromPublicKey(KeyType keyType, ReadOnlySpan<byte> publicKey) => KeyGen.FromPublicKey(keyType, publicKey);
+        public KeyPair DeriveX25519FromEd25519(KeyPair keyPair) => KeyGen.DeriveX25519FromEd25519(keyPair);
+        public PublicKeyReference DeriveX25519PublicKeyFromEd25519(ReadOnlySpan<byte> publicKey) =>
+            LoadedFor-- > 0 ? KeyGen.DeriveX25519PublicKeyFromEd25519(publicKey) : throw new DllNotFoundException("libsodium");
+    }
+
+    [Theory]
+    [InlineData(Path.Envelope)]
+    [InlineData(Path.DataIntegrity)]
     public async Task InvokerKeyResolves_IsValid(Path path)
     {
         var invoker = RegisterRealDidKey();
@@ -174,7 +212,7 @@ public class InvokerKeyOutcomeTests
             data.Add(path, "network", LogLevel.Warning);
             data.Add(path, "timeout", LogLevel.Warning);
             data.Add(path, "no key", LogLevel.Warning);
-            data.Add(path, "wrapped network", LogLevel.Debug);
+            data.Add(path, "wrapped network", LogLevel.Warning);
             data.Add(path, "parse error", LogLevel.Debug);
         }
 

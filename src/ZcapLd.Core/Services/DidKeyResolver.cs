@@ -86,8 +86,13 @@ public class DidKeyResolver : IDidResolver, IVerificationRelationshipResolver
 
             if (result.DidDocument == null || result.ResolutionMetadata.Error != null)
             {
-                throw new CapabilityValidationException(
-                    $"Failed to resolve did:key: {didOrVerificationMethod}");
+                // NetDid reports a cryptographic library that does not load as internalError. That says nothing
+                // about the key, so it is passed on as a fault, not as a permanent answer (#179).
+                var message = $"Failed to resolve did:key: {didOrVerificationMethod}";
+                throw result.ResolutionMetadata.Error == "internalError"
+                    ? new CapabilityValidationException(
+                        message, new InvalidOperationException("NetDid reported internalError."))
+                    : new CapabilityValidationException(message);
             }
 
             var verificationMethods = result.DidDocument.VerificationMethod;

@@ -200,10 +200,31 @@ public class VerificationService : IVerificationService
     /// </para>
     /// </summary>
     private void LogFailedClosed(Exception ex, string template, params object?[] args)
+        => _logger.Log(IsExpectedFailure(ex) ? LogLevel.Debug : LogLevel.Warning, ex, template, args);
+
+    /// <summary>
+    /// True for a validation or parse failure, which any client can provoke. A
+    /// <see cref="CapabilityValidationException"/> that wraps another exception is judged by that one: a resolver
+    /// may report an outage this way (<see cref="IDidResolver.ResolvePublicKeyAsync"/>), and the operator must
+    /// hear of it (#179). Nothing else is unwrapped, since a <see cref="JsonException"/> for bad wire data often
+    /// carries an <see cref="InvalidOperationException"/>.
+    /// </summary>
+    private static bool IsExpectedFailure(Exception ex)
     {
-        var expected = ex is CapabilityValidationException or DelegationException
+        while (ex is CapabilityValidationException { InnerException: { } inner })
+            ex = inner;
+        return ex is CapabilityValidationException or DelegationException
             or InvocationException or FormatException or JsonException;
-        _logger.Log(expected ? LogLevel.Debug : LogLevel.Warning, ex, template, args);
+    }
+
+    /// <summary>
+    /// Which of two faults to report when several proofs of a set fault: the first, unless only the later one
+    /// is worth a Warning. Otherwise a junk proof placed in front could keep an outage out of the log (#179).
+    /// </summary>
+    private static VerificationResult WorseFault(VerificationResult? first, VerificationResult next)
+    {
+        static bool Warns(VerificationResult result) => result.Fault is { } fault && !IsExpectedFailure(fault);
+        return first is null || (!Warns(first) && Warns(next)) ? next : first;
     }
 
     /// <summary>
@@ -216,10 +237,11 @@ public class VerificationService : IVerificationService
     /// cannot flood the operator's Warning channel), matching the severity philosophy of
     /// <see cref="LogFailedClosed"/>. A <see cref="VerificationOutcome.CouldNotVerify"/> outcome was
     /// already logged with type-aware severity at the fault site by <see cref="LogFailedClosed"/>, so it
-    /// is not logged again here; a successful result is not logged. The exception is a fault in one
+    /// is not logged again here (a caveat whose <see cref="Caveat.Validate"/> throws unexpectedly is not logged at
+    /// all, only reported in the message); a successful result is not logged. The exception is a fault in one
     /// delegation proof (<see cref="VerificationResult.Fault"/>), logged here because only the final result
-    /// shows whether it mattered: junk proofs cost at most one Warning per call, and none when another
-    /// proof decides it (#179). Any exception thrown by the core
+    /// shows whether it mattered: the key lookups of junk proofs cost at most one Warning per call, and none
+    /// when another proof decides it (#179). Any exception thrown by the core
     /// (e.g. a null-argument guard) propagates unchanged so the existing throw contract is preserved.
     /// </summary>
     private async Task<VerificationResult> LogDenial(
@@ -322,11 +344,15 @@ public class VerificationService : IVerificationService
             // verifies may be any of them, and a junk proof must neither hide nor force a revocation (#157).
             VerificationResult? revokedResult = null;
             VerificationResult? fault = null;
+            var timeouts = new LookupTimeouts();
             var last = capability.Proof is null
                 ? VerificationResult.Fail(VerificationOutcome.MalformedCapability, "Delegated capability is missing a proof.")
                 : VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "No capabilityDelegation proof could be verified.");
             foreach (var delegationProof in capability.Proof?.DelegationProofs() ?? Enumerable.Empty<Proof>())
             {
+                if (timeouts.Exhausted)
+                    break;
+
                 if (delegationProof.CapabilityChain?.Any(entry => !CanonicalIri.IsCanonical(ExtractCapabilityId(entry))) == true)
                 {
                     last = VerificationResult.Fail(VerificationOutcome.MalformedCapability,
@@ -340,11 +366,12 @@ public class VerificationService : IVerificationService
                 var link = await VerifySingleDelegationProofAsync(
                     capability, delegationProof, parentCapabilityOverride: null,
                     requireParentAuthorization: true, explicitRoot);
+                timeouts.Count(link);
                 if (!link.IsValid)
                 {
                     last = link;
                     if (link.Outcome == VerificationOutcome.CouldNotVerify)
-                        fault ??= link;
+                        fault = WorseFault(fault, link);
                     continue;
                 }
 
@@ -353,12 +380,13 @@ public class VerificationService : IVerificationService
                 // yields one route per co-signer; a route is rejected only when one of its own links is
                 // revoked, and the first unrevoked route is accepted, as the chain walk accepts the first
                 // unrevoked chain. Routes are checked in proof order, depth first.
-                var (sweepFailure, routes, truncated) = await SweepStandaloneRouteAsync(capability, delegationProof, explicitRoot);
+                var (sweepFailure, routes, truncated) = await SweepStandaloneRouteAsync(
+                    capability, delegationProof, explicitRoot, timeouts);
                 if (sweepFailure is not null)
                 {
                     last = sweepFailure;
                     if (sweepFailure.Outcome == VerificationOutcome.CouldNotVerify)
-                        fault ??= sweepFailure;
+                        fault = WorseFault(fault, sweepFailure);
                     continue;
                 }
 
@@ -381,7 +409,7 @@ public class VerificationService : IVerificationService
                 if (routeRevoked is not null)
                 {
                     // Every enumerated route is revoked. When the enumeration was cut at the candidate bound
-                    // the status is not fully known, which fails closed as the chain walk does; otherwise a
+                    // the status is not fully known, which fails closed without claiming more; otherwise a
                     // revocation found on a verified route is reported over any other candidate's failure,
                     // so a junk proof in the set cannot mask it in the outcome.
                     if (truncated)
@@ -454,6 +482,16 @@ public class VerificationService : IVerificationService
             // controller's DID document and without emitting authorization-path logs (defense in
             // depth; also keeps a forged chain from driving the relationship resolver). The
             // invocation path (VerifyInvocationAsync) orders signature before authorization likewise.
+            //
+            // The suite comes before the key, as in VerifyInvocationProofAsync: a proof type nobody can
+            // verify costs no key lookup.
+            var suite = ZcapSuiteCatalog.GetByProofType(proof.Type);
+            if (suite == null)
+            {
+                return VerificationResult.Fail(VerificationOutcome.InvalidSignature,
+                    $"Unsupported delegation proof type: {proof.Type}");
+            }
+
             ResolvedKey? resolvedKey;
             try
             {
@@ -466,13 +504,6 @@ public class VerificationService : IVerificationService
                 // The resolver failed instead of answering (#179). No caller token reaches it, so an
                 // OperationCanceledException is its own timeout, and a fault of this proof only.
                 return LinkFault(ex);
-            }
-
-            var suite = ZcapSuiteCatalog.GetByProofType(proof.Type);
-            if (suite == null)
-            {
-                return VerificationResult.Fail(VerificationOutcome.InvalidSignature,
-                    $"Unsupported delegation proof type: {proof.Type}");
             }
 
             // Bind the suite (chosen from the proof's type) to the resolved key's type (Issue #68);
@@ -1334,9 +1365,15 @@ public class VerificationService : IVerificationService
                 {
                     var linkKey = search.LinkKey(child, linkProof, parent);
                     if (!search.Links.TryGetValue(linkKey, out linkResult!))
-                        search.Links[linkKey] = linkResult = await VerifySingleDelegationProofAsync(
+                    {
+                        linkResult = await VerifySingleDelegationProofAsync(
                             child, linkProof, parent, requireParentAuthorization: true,
                             applyCreatedCheck: applyCreatedCheck, applyCaveatPolicy: applyCaveatPolicy);
+                        // A fault says nothing about the link, so another candidate that shares it asks again
+                        // (#179). Each candidate stops at its first fault, so MaxChainCandidates bounds them.
+                        if (linkResult.Fault is null)
+                            search.Links[linkKey] = linkResult;
+                    }
                 }
                 if (!linkResult.IsValid)
                     return linkResult;
@@ -1452,7 +1489,8 @@ public class VerificationService : IVerificationService
     /// proofs of a set embed copies of the same ancestors), so each result is computed once per call:
     /// a link's verification by the RFC 8785 content of child, proof and parent, roots by id, profile
     /// validation by reference, and the controllers already refused for a revoker.
-    /// Everything memoized depends only on that input and on verifier state that is fixed for the call.
+    /// Everything memoized depends only on that input and on verifier state that is fixed for the call, so a
+    /// link whose key lookup faulted is not memoized (#179).
     /// </summary>
     private sealed class ChainSearch
     {
@@ -1480,8 +1518,9 @@ public class VerificationService : IVerificationService
     /// proof verifies together with the chain it names. Candidates are tried depth first in proof order
     /// (one per proof when every link has a single proof), at most <see cref="MaxChainCandidates"/> of
     /// them. Returns the first chain that verifies. Otherwise a chain found revoked decides, then a fault,
-    /// since a retry may succeed (#179), then the last candidate's failure, so neither a fault nor the order
-    /// of the proofs hides a revocation. When the last candidate could not be built its exception is
+    /// since a retry may succeed (#179), then the limit or the last candidate's failure, so neither a failed
+    /// key lookup nor the order of the proofs hides a revocation. A fault while a chain is built (a root
+    /// resolver that throws) still ends the search. When the last candidate could not be built its exception is
     /// rethrown, so a malformed single chain fails closed exactly as it did before proof sets were searched. <paramref name="accept"/>, when given, must
     /// also hold for a verified chain (revocation: the revoker controls one of its links).
     /// </summary>
@@ -1500,7 +1539,7 @@ public class VerificationService : IVerificationService
                            capability, [], [], expectedRootId: null, requiredChainIds: null, explicitRoot, search))
         {
             if (++examined > MaxChainCandidates)
-                return (VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
+                return (revoked ?? fault ?? VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
                     $"None of the first {MaxChainCandidates} chains named by the capability's delegation proofs verified."), null);
 
             if (candidate.BuildFailure is { } failure)
@@ -1517,7 +1556,7 @@ public class VerificationService : IVerificationService
             if (result.Outcome == VerificationOutcome.Revoked)
                 revoked ??= result;
             else if (result.Outcome == VerificationOutcome.CouldNotVerify)
-                fault ??= result;
+                fault = WorseFault(fault, result);
             (lastFailure, lastResult) = (null, result.IsValid
                 ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "The verified chain was not accepted.")
                 : result);
@@ -2341,9 +2380,10 @@ public class VerificationService : IVerificationService
     /// else <see cref="VerificationOutcome.MalformedCapability"/>.
     /// </summary>
     private async Task<(VerificationResult? Failure, IReadOnlyList<IReadOnlyList<RevocationLookup>> Routes, bool Truncated)>
-        SweepStandaloneRouteAsync(Capability leaf, Proof verifiedProof, Capability? explicitRoot)
+        SweepStandaloneRouteAsync(
+            Capability leaf, Proof verifiedProof, Capability? explicitRoot, LookupTimeouts timeouts)
     {
-        var walk = await WalkRouteAsync(leaf, verifiedProof, requiredChainIds: null, depth: 1, explicitRoot);
+        var walk = await WalkRouteAsync(leaf, verifiedProof, requiredChainIds: null, depth: 1, explicitRoot, timeouts);
         if (walk.Step != RouteStep.Fits)
         {
             return (walk.Failure ?? VerificationResult.Fail(VerificationOutcome.MalformedCapability,
@@ -2359,6 +2399,24 @@ public class VerificationService : IVerificationService
     }
 
     /// <summary>
+    /// Counts the key lookups that timed out during one standalone proof check. A timeout is a fault of one proof
+    /// only (#179), but each costs a full wait, so the check tries no further proof after
+    /// <see cref="MaxChainCandidates"/> of them, the most the chain search can meet.
+    /// </summary>
+    private sealed class LookupTimeouts
+    {
+        private int _count;
+
+        public bool Exhausted => _count >= MaxChainCandidates;
+
+        public void Count(VerificationResult link)
+        {
+            if (link.Fault is OperationCanceledException)
+                _count++;
+        }
+    }
+
+    /// <summary>
     /// Walks one delegation <paramref name="proof"/> of <paramref name="current"/> and returns the routes
     /// it yields, each as the lookups of its own links. <paramref name="requiredChainIds"/> is the prefix a
     /// nested proof must name (null for the leaf's own, already verified proof). Unparsable embeddings do
@@ -2366,7 +2424,8 @@ public class VerificationService : IVerificationService
     /// order, as the chain walk bounds its candidates.
     /// </summary>
     private async Task<RouteWalk> WalkRouteAsync(
-        Capability current, Proof proof, string[]? requiredChainIds, int depth, Capability? explicitRoot)
+        Capability current, Proof proof, string[]? requiredChainIds, int depth, Capability? explicitRoot,
+        LookupTimeouts timeouts)
     {
         if (depth > MaxChainLength || proof.CapabilityChain is not { Length: > 0 } chain)
             return RouteWalk.NoFit;
@@ -2420,6 +2479,9 @@ public class VerificationService : IVerificationService
         VerificationResult? failure = null;
         foreach (var parentProof in parent.Proof?.DelegationProofs() ?? Enumerable.Empty<Proof>())
         {
+            if (timeouts.Exhausted)
+                break;
+
             if (parentProof.CapabilityChain is not { Length: > 0 } parentChain ||
                 !ChainIds(parentChain).SequenceEqual(prefix, StringComparer.Ordinal) ||
                 !RevocationScope.TryForDelegationProof(parentProof, out var parentScope))
@@ -2428,14 +2490,15 @@ public class VerificationService : IVerificationService
             var verified = await VerifySingleDelegationProofAsync(
                 parent, parentProof, parentCapabilityOverride: null, requireParentAuthorization: true,
                 explicitRoot, applyCreatedCheck: false, applyCaveatPolicy: false);
+            timeouts.Count(verified);
             var branch = verified.IsValid
-                ? await WalkRouteAsync(parent, parentProof, prefix, depth + 1, explicitRoot)
+                ? await WalkRouteAsync(parent, parentProof, prefix, depth + 1, explicitRoot, timeouts)
                 : RouteWalk.Unusable(verified);
             if (branch.Step != RouteStep.Fits)
             {
                 // An infrastructure fault is reported as such, never as a bad ancestor.
                 if (branch.Failure?.Outcome == VerificationOutcome.CouldNotVerify)
-                    fault = branch.Failure;
+                    fault = WorseFault(fault, branch.Failure);
                 else if (branch.Failure is not null)
                     failure = branch.Failure;
                 continue;
@@ -2791,7 +2854,7 @@ public class VerificationService : IVerificationService
         var accepted = linkProofs[^1]!;
         var scopes = new List<RevocationScope> { RevocationScope.ForDelegationProof(accepted) };
         var acceptedChainIds = ChainIds(accepted.CapabilityChain!);
-        Exception? fault = null;
+        VerificationResult? fault = null;
         foreach (var proof in leaf.Proof?.DelegationProofs() ?? Enumerable.Empty<Proof>())
         {
             if (ReferenceEquals(proof, accepted) ||
@@ -2808,13 +2871,13 @@ public class VerificationService : IVerificationService
                 scopes.Add(scope);
             else if (verified.Fault is OperationCanceledException)
                 ExceptionDispatchInfo.Throw(verified.Fault); // a timed-out lookup fails the revocation closed; retry it
-            else
-                fault ??= verified.Fault;
+            else if (verified.Fault is not null)
+                fault = WorseFault(fault, verified);
         }
 
         // One entry for the call, however many proofs failed: a junk proof is not worth a Warning each.
-        if (fault is not null)
-            LogFailedClosed(fault, "The revocation of {CapabilityId} omits a co-signer whose proof could not be checked", leaf.Id);
+        if (fault?.Fault is { } cause)
+            LogFailedClosed(cause, "The revocation of {CapabilityId} omits a co-signer whose proof could not be checked", leaf.Id);
 
         return new RevocationGrant(rootId, scopes);
     }

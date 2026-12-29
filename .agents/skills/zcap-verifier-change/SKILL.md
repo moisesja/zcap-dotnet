@@ -50,8 +50,8 @@ Two limits on the rule are deliberate, so keep both:
 
 - **The search is bounded.** The chain walk tries at most `MaxChainCandidates` (16) chains, so it refuses a genuine
   proof in 17th place, and `ManyJunkProofs_StopAtTheCandidateLimit` requires that. The standalone path tries every
-  leaf proof but keeps at most 16 ancestor routes per level. Past either bound, verification fails closed. Without
-  them, a holder chooses how much work the verifier does.
+  leaf proof but keeps at most 16 ancestor routes per level, and stops after 16 key lookups that time out. Past any
+  bound, verification fails closed. Without them, a holder chooses how much work the verifier does.
 - **Unsupported content refuses the whole capability.** `CapabilityProfile` runs before the candidates and refuses
   unsupported vocabulary, a proof's own `@context` or an unbindable `verificationMethod` in any proof-set member.
 

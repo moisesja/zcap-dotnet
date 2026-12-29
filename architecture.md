@@ -38,9 +38,10 @@ provably invalid authority. Denials are logged at Debug; unexpected faults at Wa
 A proof's key lookup is classified on its own (#179). A `CapabilityValidationException` without an
 inner exception, or an empty `verificationMethod`, means the key can never resolve: `InvalidSignature`
 for an invoker, `InvalidDelegation` for a delegator. Any other exception, or one that wraps another, is a
-fault: `CouldNotVerify`. The same exception from a root resolver, store or caveat handler is not
-reclassified. A fault in one delegation proof is logged where the call's result is decided, so a set of junk
-proofs costs at most one Warning, and none when another proof decides the call.
+fault: `CouldNotVerify`, logged at the level of the exception it wraps. The same exception from a root
+resolver, store or caveat handler is not reclassified. A failed lookup of a delegator's key is logged where the
+call's result is decided, so the lookups of a set of junk proofs cost at most one Warning, and none when another
+proof decides the call. A client can still cause that one Warning per request by naming a DID whose host is down.
 
 ## Services and extension points
 
@@ -284,7 +285,10 @@ submitted to the verifier for the invocation target and stored until the capabil
   before `#`). A verifier looks each link up under the delegator of the proof it has just
   verified. The signed revocation path records the delegator of the proof the accepted
   chain followed, plus every co-signer whose proof names the same chain and verifies, so a
-  proof set cannot be revived by dropping the recorded signer's proof.
+  proof set cannot be revived by dropping the recorded signer's proof. A co-signer whose key
+  lookup times out fails the revocation, which can be retried. One whose lookup fails in
+  another way is left out of the record and logged as a Warning, and a copy carrying only
+  that proof stays usable until it is revoked too.
 - `Root`: a root capability, authorized through the trust boundary (#155).
 - `Unscoped`: applies to the id on every link. Only migrated 5.x records and operator
   writes through `IRevocationService.RevokeAsync` are unscoped; the signed path never
@@ -338,8 +342,11 @@ level, and past either bound verification fails closed. The same independence ho
 through revocation: a co-signed ancestor yields one route per co-signer, each route is
 checked against its own links only, and the first unrevoked route is accepted, as the
 chain walk accepts the first unrevoked chain. When no candidate is accepted, both paths report a
-revocation first, then a fault, then the last failure (#179): a fault never hides a revocation that
-another candidate established, and a broken proof never hides that a retry may succeed. Root resolvers
+revocation first, then a fault, then the last failure (#179): a failed key lookup never hides a revocation
+that another candidate established, and a broken proof never hides that a retry may succeed. A lookup that
+fails is not remembered, so another chain through the same link asks again. The standalone proof check stops
+after 16 lookups that time out, the most the chain search can meet. This covers key lookups only: a root
+resolver or a revocation store that throws can still refuse the call. Root resolvers
 return null for unknown ids rather than throwing, because
 revocation looks up the revoked id and a fault fails the revocation closed.
 

@@ -123,7 +123,7 @@ public class DelegatorKeyOutcomeTests
         result.Outcome.Should().Be(VerificationOutcome.CouldNotVerify, result.Message);
         result.Fault.Should().BeNull("the exception is logged, never returned");
         _log.Entries.Should().ContainSingle(e => e.Message.Contains("failed closed") && e.Exception != null)
-            .Which.Level.Should().Be(fault is "wrapped network" or "parse error" ? LogLevel.Debug : LogLevel.Warning);
+            .Which.Level.Should().Be(fault is "parse error" ? LogLevel.Debug : LogLevel.Warning);
 
         _resolver.Failures.Clear();
         (await VerifyAsync(entry, With(grant, alice), holder)).IsValid.Should().BeTrue();
@@ -297,19 +297,180 @@ public class DelegatorKeyOutcomeTests
         (await _verifier.IsCapabilityRevokedAsync(both.Id, RevocationScope.Delegated(bobDid))).Should().BeTrue();
     }
 
-    [Fact]
-    public async Task Revoke_CoSignerLookupsFail_WarnsOnceThatTheRecordOmitsThem()
+    [Theory]
+    [InlineData("network", "network")]
+    [InlineData("wrapped network", "wrapped network")]
+    [InlineData("network", "parse error")]
+    public async Task Revoke_CoSignerLookupsFail_WarnsOnceThatTheRecordOmitsThem(string fault, string junkFault)
     {
         // A lookup that fails, unlike one that times out, leaves the co-signer out of the record, so the operator
         // must hear of it: a copy carrying only that co-signer's proof stays usable.
         var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
-        InvokerKeyOutcomeTests.Break(_resolver, bobDid, "network");
-        InvokerKeyOutcomeTests.Break(_resolver, "did:web:junk.example", "network");
-        var junk = With(grant, bob).Proof!.Primary;
-        junk.VerificationMethod = "did:web:junk.example#key-1";
+        InvokerKeyOutcomeTests.Break(_resolver, bobDid, fault);
 
-        await RevokeAsync(With(grant, alice, bob, junk), aliceDid);
+        await RevokeAsync(With(grant, alice, Junk(grant, alice, 0, junkFault), bob), aliceDid);
 
         Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer");
+    }
+
+    /// <summary>A copy of <paramref name="proof"/> under a did:web method; its lookup fails when a fault is given.</summary>
+    private Proof Junk(Capability grant, Proof proof, int number, string? fault)
+    {
+        var did = $"did:web:junk-{number}.example";
+        if (fault is not null)
+            InvokerKeyOutcomeTests.Break(_resolver, did, fault);
+        var junk = With(grant, proof).Proof!.Primary;
+        junk.VerificationMethod = $"{did}#key-1";
+        return junk;
+    }
+
+    private Proof[] JunkSet(Capability grant, Proof proof, int count, string? fault) =>
+        Enumerable.Range(0, count).Select(i => Junk(grant, proof, i, fault)).ToArray();
+
+    [Theory]
+    [InlineData(Entry.Chain)]
+    [InlineData(Entry.StandaloneProof)]
+    [InlineData(Entry.Invocation)]
+    public async Task JunkBeyondTheCandidateLimit_HidesNeitherARevocationNorAFault(Entry entry)
+    {
+        var (grant, alice, bob, aliceDid, bobDid, holder) = await CoSignedAsync();
+        await RevokeAsync(With(grant, alice), aliceDid);
+        var junk = JunkSet(grant, alice, VerificationService.MaxChainCandidates, fault: null);
+        InvokerKeyOutcomeTests.Break(_resolver, bobDid, "network");
+
+        (await VerifyAsync(entry, With(grant, [alice, .. junk]), holder)).Outcome.Should().Be(VerificationOutcome.Revoked);
+        Warnings.Should().BeEmpty();
+
+        (await VerifyAsync(entry, With(grant, [bob, .. junk]), holder)).Outcome.Should().Be(VerificationOutcome.CouldNotVerify);
+        Warnings.Should().ContainSingle();
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryEntry), "network|timeout|wrapped network")]
+    public async Task ParseErrorBesideAnOutage_DoesNotKeepItOutOfTheWarningLog(Entry entry, string fault)
+    {
+        var (grant, alice, _, aliceDid, _, middle) = await CoSignedAsync();
+        var junk = Junk(grant, alice, 0, "parse error");
+        var holder = _dids.GenerateDidKey();
+        var children = new[]
+        {
+            await DelegateAsync(With(grant, junk, alice), holder, middle),
+            await DelegateAsync(With(grant, alice, junk), holder, middle)
+        };
+        InvokerKeyOutcomeTests.Break(_resolver, aliceDid, fault);
+
+        foreach (var (capability, controller) in new[]
+                 {
+                     (With(grant, junk, alice), middle), (With(grant, alice, junk), middle),
+                     (children[0], holder), (children[1], holder)
+                 })
+        {
+            _log.Entries.Clear();
+            (await VerifyAsync(entry, capability, controller)).Outcome.Should().Be(VerificationOutcome.CouldNotVerify);
+            Warnings.Should().ContainSingle();
+        }
+    }
+
+    [Theory]
+    [InlineData(Entry.Chain)]
+    [InlineData(Entry.StandaloneProof)]
+    [InlineData(Entry.Invocation)]
+    public async Task UnparsableEmbeddedParent_StaysBelowWarning(Entry entry)
+    {
+        // The JsonException for this parent carries an InvalidOperationException, which must not make it a fault.
+        var (parent, _, _, _, _, middle) = await CoSignedAsync();
+        var holder = _dids.GenerateDidKey();
+        var child = await DelegateAsync(parent, holder, middle);
+        var wire = JsonNode.Parse(CapabilityJson.Serialize(child))!;
+        wire["proof"]!["capabilityChain"]![1]!["expires"] = 5;
+        var broken = CapabilityJson.Parse(wire.ToJsonString());
+
+        (await VerifyAsync(entry, broken, holder, signedCopy: child)).IsValid.Should().BeFalse();
+
+        _log.Entries.Should().NotBeEmpty();
+        Warnings.Should().BeEmpty("any client can send this");
+    }
+
+    [Theory]
+    [MemberData(nameof(EveryEntry), "resolver up|resolver down")]
+    public async Task UnsupportedDelegationProofType_CostsNoKeyLookup(Entry entry, string state)
+    {
+        var (grant, alice, _, aliceDid, _, holder) = await CoSignedAsync();
+        var broken = With(grant, alice);
+        broken.Proof!.Primary.Type = "JsonWebSignature2020";
+        if (state == "resolver down")
+            InvokerKeyOutcomeTests.Break(_resolver, aliceDid, "network");
+
+        (await VerifyAsync(entry, broken, holder, signedCopy: With(grant, alice)))
+            .Outcome.Should().Be(VerificationOutcome.InvalidSignature);
+
+        _resolver.KeyLookups.Should().BeEmpty();
+        Warnings.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("network")]
+    [InlineData("timeout")]
+    public async Task LookupThatFailsOnce_DoesNotRefuseASecondChainThroughTheSameLink(string fault)
+    {
+        // Two controllers of one parent signed the child, so both chains share the parent's link to the root.
+        var (alice, first, second, holder) =
+            (_dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var root = _roots.Register(await _caps.CreateRootCapabilityAsync(
+            alice, $"https://example.com/delegator-keys/{Guid.NewGuid()}"));
+        var parent = await _caps.DelegateCapabilityAsync(root, ControllerSet.FromValues(new[] { first, second }),
+            new[] { "read" }, DateTime.UtcNow.AddDays(1), signerDid: alice);
+        var child = await DelegateAsync(parent, holder, first);
+        var coSigned = With(child, child.Proof!.Primary, await _signing.SignCapabilityAsync(
+            child, second, Proof.CapabilityDelegationPurpose, child.Proof.Primary.CapabilityChain!));
+
+        void FailOnce()
+        {
+            InvokerKeyOutcomeTests.Break(_resolver, alice, fault);
+            var fail = _resolver.Failures[alice];
+            _resolver.Failures[alice] = () =>
+            {
+                _resolver.Failures.Remove(alice);
+                return fail();
+            };
+        }
+
+        foreach (var entry in new[] { Entry.Chain, Entry.Invocation })
+        {
+            FailOnce();
+            (await VerifyAsync(entry, coSigned, holder)).Outcome.Should().Be(VerificationOutcome.Valid);
+        }
+
+        FailOnce();
+        await RevokeAsync(coSigned, first);
+        Warnings.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StandaloneProof_StopsAfterAsManyTimeoutsAsTheChainSearch()
+    {
+        const int limit = VerificationService.MaxChainCandidates;
+        var (grant, alice, _, _, _, middle) = await CoSignedAsync();
+        var junk = JunkSet(grant, alice, limit + 5, "timeout");
+
+        (await VerifyAsync(Entry.StandaloneProof, With(grant, junk), middle))
+            .Outcome.Should().Be(VerificationOutcome.CouldNotVerify);
+        _resolver.KeyLookups.Should().HaveCount(limit);
+        Warnings.Should().ContainSingle();
+
+        (await VerifyAsync(Entry.StandaloneProof, With(grant, [.. junk[..(limit - 1)], alice]), middle))
+            .Outcome.Should().Be(VerificationOutcome.Valid, "the valid proof is within the limit");
+
+        // The proofs of an embedded ancestor draw on the same limit as the leaf's own.
+        var holder = _dids.GenerateDidKey();
+        var child = await DelegateAsync(With(grant, [alice, .. junk]), holder, middle);
+        var parentOfJunkOnly = await DelegateAsync(With(grant, junk), holder, middle);
+        (await VerifyAsync(Entry.StandaloneProof, child, holder)).Outcome.Should().Be(VerificationOutcome.Valid);
+
+        _resolver.KeyLookups.Clear();
+        var signer = parentOfJunkOnly.Proof!.Primary;
+        (await VerifyAsync(Entry.StandaloneProof, With(parentOfJunkOnly, signer, signer, signer), holder))
+            .Outcome.Should().Be(VerificationOutcome.CouldNotVerify);
+        _resolver.KeyLookups.Count(method => method.StartsWith("did:web:")).Should().Be(limit);
     }
 }
