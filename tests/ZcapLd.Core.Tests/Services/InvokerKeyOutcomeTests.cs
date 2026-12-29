@@ -30,7 +30,20 @@ public class InvokerKeyOutcomeTests
 
     public enum Path { Envelope, DataIntegrity }
 
-    private static string DidKey(KeyType keyType) => $"did:key:{KeyGen.Generate(keyType).MultibasePublicKey}";
+    // Fixed, valid public keys: generating one needs the native BLS library, which is missing on a platform that the
+    // BLS rows are about (Windows on Arm). G2 is the BLS 12-381 example of the did:key specification
+    // (w3c-ccg/did-key-spec at 37f6427). G1 is the standard base point of that group, the public key of secret key 1.
+    // NetCrypto 2.0.0 accepts both points.
+    private const string BlsG1 = "did:key:z3tEFUdV4D3tCMG6Fr1deVvt32DCS1Y4SxDGoELedXaMUdTdr5FfZvBnbK9bWMhAGj3RHk";
+    private const string BlsG2 =
+        "did:key:zUC7EK3ZakmukHhuncwkbySmomv3FmrkmS36E4Ks5rsb6VQSRpoCrx6Hb8e2Nk6UvJFSdyw9NK1scFXJp21gNNYFjVWNgaqyGnkyhtagagCpQb5B7tagJu3HDbjQ8h5ypoHjwBb";
+
+    private static string DidKey(KeyType keyType) => keyType switch
+    {
+        KeyType.Bls12381G1 => BlsG1,
+        KeyType.Bls12381G2 => BlsG2,
+        _ => $"did:key:{KeyGen.Generate(keyType).MultibasePublicKey}"
+    };
 
     private string RegisterSigner(string did)
     {

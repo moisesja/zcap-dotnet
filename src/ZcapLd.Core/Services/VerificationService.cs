@@ -2860,7 +2860,7 @@ public class VerificationService : IVerificationService
         var accepted = linkProofs[^1]!;
         var scopes = new List<RevocationScope> { RevocationScope.ForDelegationProof(accepted) };
         var acceptedChainIds = ChainIds(accepted.CapabilityChain!);
-        VerificationResult? fault = null;
+        var faults = new List<(RevocationScope Scope, VerificationResult Fault)>();
         foreach (var proof in leaf.Proof?.DelegationProofs() ?? Enumerable.Empty<Proof>())
         {
             if (ReferenceEquals(proof, accepted) ||
@@ -2878,12 +2878,17 @@ public class VerificationService : IVerificationService
             else if (verified.Fault is OperationCanceledException)
                 ExceptionDispatchInfo.Throw(verified.Fault); // fails the revocation closed; it can be retried
             else if (verified.Fault is not null)
-                fault = WorseFault(fault, verified);
+                faults.Add((scope, verified));
         }
 
-        // One entry for the call, however many proofs failed. Always a Warning, even for a parse error: the revoker is
-        // authorized by now, and a copy with only the omitted co-signer's proof stays usable.
-        if (fault?.Fault is { } cause)
+        // A fault matters only while its co-signer is missing: another of their proofs may have verified. One entry for
+        // the call, however many proofs failed. Always a Warning, even for a parse error: the revoker is authorized by
+        // now, and a copy with only the omitted co-signer's proof stays usable.
+        VerificationResult? omitted = null;
+        foreach (var (scope, fault) in faults)
+            if (!scopes.Contains(scope))
+                omitted = WorseFault(omitted, fault);
+        if (omitted?.Fault is { } cause)
             _logger.LogWarning(cause, "The revocation of {CapabilityId} omits a co-signer whose proof could not be checked", leaf.Id);
 
         return new RevocationGrant(rootId, scopes);

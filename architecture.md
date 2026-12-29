@@ -289,7 +289,8 @@ submitted to the verifier for the invocation target and stored until the capabil
   lookup raises `OperationCanceledException`, as an `HttpClient` timeout does, fails the
   revocation, which can be retried. One whose lookup fails in another way, a
   `TimeoutException` or a wrapped timeout included, is left out of the record and logged as a
-  Warning, and a copy carrying only that proof stays usable until it is revoked too.
+  Warning, unless another of their proofs verifies. A copy carrying only the omitted proof
+  stays usable until it is revoked too.
 - `Root`: a root capability, authorized through the trust boundary (#155).
 - `Unscoped`: applies to the id on every link. Only migrated 5.x records and operator
   writes through `IRevocationService.RevokeAsync` are unscoped; the signed path never

@@ -61,11 +61,11 @@ and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling tha
   valid proof beside it in `VerifyCapabilityProofAsync`, which stops after 16 of them.
 - `NetCrypto` 1.7.1 → 2.0.0, `DataProofsDotnet.Core`/`Rdfc`/`Legacy` 2.0.0 → 3.0.0,
   `NetDid.Core`/`Method.Key` 4.0.0 → 5.0.0 and `NetCid` 1.6.0 → 1.7.0. The upgrade needs no change
-  to zcap's own API or code, and zcap verifies no BBS or BLS signatures, which is what NetCrypto 1.8.0 and 1.9.x fixed. A
-  did:key that names a BLS key is still never an accepted signer. NetDid now checks its point with a native
-  library, so on a platform without one (Windows on Arm, for example) that denial logs at Warning, not
-  Debug. **An application
-  that uses these packages directly inherits their major versions**: NetCrypto 2.0.0 removes `IKeyStore`,
+  to zcap's own API or code, and zcap verifies no BBS or BLS signatures, which is what NetCrypto 1.8.0 and
+  1.9.x fixed. A did:key that names a BLS key is still never an accepted signer, and that denial logs at Debug.
+  NetDid now checks its point with a native library, so on a platform without one (Windows on Arm, for example)
+  a capability that lists a BLS did:key as a controller logs a Warning when that controller is checked. **An
+  application that uses these packages directly inherits their major versions**: NetCrypto 2.0.0 removes `IKeyStore`,
   `InMemoryKeyStore` and `KeyStoreSigner`
   ([migration table](https://github.com/OpaqAI/crypto-dotnet/blob/v2.0.0/CHANGELOG.md)), and a direct
   reference below these versions fails restore with `NU1605`.

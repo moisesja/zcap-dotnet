@@ -316,6 +316,59 @@ public class DelegatorKeyOutcomeTests
         Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer");
     }
 
+    /// <summary>Makes only the numbered key lookups of <paramref name="did"/> fail; the others succeed.</summary>
+    private void FailLookups(string did, string fault, params int[] numbers)
+    {
+        InvokerKeyOutcomeTests.Break(_resolver, did, fault);
+        var fail = _resolver.Failures[did];
+        var lookup = 0;
+        _resolver.Failures[did] = () => numbers.Contains(++lookup) ? fail() : _dids.ResolvePublicKeyAsync(did);
+    }
+
+    private async Task<bool> IsRecordedAsync(Capability capability, string delegator) =>
+        await _verifier.IsCapabilityRevokedAsync(capability.Id, RevocationScope.Delegated(delegator));
+
+    // Every proof named "bob" is the same valid proof; the digits say which lookups of his key fail.
+    [Theory]
+    [InlineData("alice,bob,bob", "1", true)]
+    [InlineData("alice,bob,bob", "2", true)] // the first one is recorded, so there is no second lookup
+    [InlineData("bob,alice,bob", "12", true)] // fails in the chain search and once more for the record
+    [InlineData("alice,bob", "1", false)]
+    [InlineData("alice,bob,bob", "12", false)]
+    public async Task Revoke_WarnsOnlyWhenACoSignerIsStillMissingFromTheRecord(string proofs, string failures, bool bobRecorded)
+    {
+        var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
+        var copy = With(grant, proofs.Split(',').Select(name => name == "alice" ? alice : bob).ToArray());
+        FailLookups(bobDid, "network", failures.Select(digit => digit - '0').ToArray());
+
+        await RevokeAsync(copy, aliceDid);
+
+        (await IsRecordedAsync(copy, aliceDid)).Should().BeTrue();
+        (await IsRecordedAsync(copy, bobDid)).Should().Be(bobRecorded);
+        if (bobRecorded)
+            Warnings.Should().BeEmpty("nobody is missing from the record");
+        else
+            Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Revoke_ACoSignerWhoIsRecordedLater_DoesNotSettleAnother(bool missingFirst)
+    {
+        var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
+        var missing = Junk(grant, bob, 0, "parse error");
+        var copy = missingFirst ? With(grant, alice, missing, bob, bob) : With(grant, alice, bob, bob, missing);
+        FailLookups(bobDid, "network", 1);
+
+        await RevokeAsync(copy, aliceDid);
+
+        (await IsRecordedAsync(copy, bobDid)).Should().BeTrue();
+        (await IsRecordedAsync(copy, "did:web:junk-0.example")).Should().BeFalse();
+        _log.Entries.Where(e => e.Level >= LogLevel.Warning).Should().ContainSingle()
+            .Which.Exception.Should().BeOfType<FormatException>("that is the lookup of the co-signer who is missing, not Bob's");
+    }
+
     /// <summary>A copy of <paramref name="proof"/> under a did:web method; its lookup fails when a fault is given.</summary>
     private Proof Junk(Capability grant, Proof proof, int number, string? fault)
     {
@@ -427,24 +480,13 @@ public class DelegatorKeyOutcomeTests
         var coSigned = With(child, child.Proof!.Primary, await _signing.SignCapabilityAsync(
             child, second, Proof.CapabilityDelegationPurpose, child.Proof.Primary.CapabilityChain!));
 
-        void FailOnce()
-        {
-            InvokerKeyOutcomeTests.Break(_resolver, alice, fault);
-            var fail = _resolver.Failures[alice];
-            _resolver.Failures[alice] = () =>
-            {
-                _resolver.Failures.Remove(alice);
-                return fail();
-            };
-        }
-
         foreach (var entry in new[] { Entry.Chain, Entry.Invocation })
         {
-            FailOnce();
+            FailLookups(alice, fault, 1);
             (await VerifyAsync(entry, coSigned, holder)).Outcome.Should().Be(VerificationOutcome.Valid);
         }
 
-        FailOnce();
+        FailLookups(alice, fault, 1);
         await RevokeAsync(coSigned, first);
         Warnings.Should().BeEmpty();
     }
