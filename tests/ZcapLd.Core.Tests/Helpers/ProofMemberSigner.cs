@@ -16,6 +16,12 @@ internal static class ProofMemberSigner
         InMemoryDidProvider keys, object documentWithoutProof, Proof proof, string signerDid, string member, JsonElement value)
     {
         (proof.AdditionalProperties ??= new(StringComparer.Ordinal))[member] = value;
+        await SignAsync(keys, documentWithoutProof, proof, signerDid);
+    }
+
+    /// <summary>Signs exactly the members <paramref name="proof"/> carries, without the issuer-side checks.</summary>
+    public static async Task SignAsync(InMemoryDidProvider keys, object documentWithoutProof, Proof proof, string signerDid)
+    {
         proof.ProofValue = string.Empty;
         var key = await keys.ResolvePublicKeyAsync(signerDid);
         proof.ProofValue = await new LegacyProofCrypto().CreateProofValueAsync(documentWithoutProof, proof, new DidSignerAdapter(

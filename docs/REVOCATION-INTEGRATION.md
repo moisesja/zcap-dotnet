@@ -219,7 +219,14 @@ Submit a signed revocation request and the capability's delegation chain to the
 revocation endpoint of the verifier responsible for its invocation target. The POST
 authenticates the signer and checks control of the capability or an ancestor before
 recording revocation. An ancestor revocation invalidates descendant chains.
-Retain revocation records until the affected capability expires.
+Retain revocation records until the affected capability expires. The signed path writes no retention date, so
+its records are kept until you delete or replace them. For an operator record, leave
+`RevocationRequest.ExpiresAt` null for the same result.
+
+A delegated record covers every copy that its delegator signed under that id, and once the record is gone, a copy
+that has not expired is accepted again. So if you set a date, choose one well after the `expires` of all those
+copies, and do not write a dated record over one from the signed path, which it would replace.
+`capability.ExpiresAt` describes one copy only, and is null when its `expires` is missing or cannot be read.
 
 There is no status endpoint and no capability-specified policy oracle. Version 5 removed
 the `ValidWhileTrue` model, HTTP handler and DI registrations (the old URI was not

@@ -14,13 +14,16 @@ unchanged: 6.0.1 and 7.0.0 verify each other's delegations and invocations. A ca
 only in these cases (see Security):
 - It names a did:key outside the base58btc form.
 - It refers to its own id, or nests authority terms, in an extension member.
-- A delegation proof in its chain carries its own `expires` that has passed or is not a timestamp. zcap never
-  writes that member.
+- A date in its chain is not an `xsd:dateTime`: the `expires` of a delegated capability, or the `created` of a
+  delegation proof. Examples are `23:59:59`, `2099-12-31` and `2099-12-31 00:00:00Z`. zcap formats the dates
+  you pass it correctly, but a delegation without a date of its own copied the parent's string.
+- A delegation proof in its chain carries its own `expires` that has passed or is not an `xsd:dateTime`. zcap
+  never writes that member.
 
 This is a major release for two reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
 and NetDid, and NetCrypto 2.0.0 removes public types. And some input that 6.0.1 accepted is refused: other
-did:key spellings, some nested objects in a capability, and proofs that are past their own `expires` or carry a
-null member.
+did:key spellings, some nested objects in a capability, dates that are not an `xsd:dateTime`, and proofs that are
+past their own `expires` or carry a null member.
 
 ### Security
 
@@ -58,6 +61,33 @@ null member.
     carry it, and revoking only the first id does not stop that copy.
   - 7.0.0 rejects a signed revocation request for a capability it refuses. If 6.x verifiers share the store,
     write [an operator record](docs/REVOCATION-INTEGRATION.md) with `IRevocationService.RevokeAsync` instead.
+- **Only an `xsd:dateTime` is read as a date (#185).** `ZcapTimestamps` also read informal text and filled in what
+  was missing from the current date. A capability signed with `expires: "23:59:59"` therefore ended today at every
+  check, so it never expired, with `EnforceMaxDelegationExpiration` too. And a captured invocation or revocation
+  request with a time-only `created` could be replayed on another day, once its nonce had left the store. 6.0.1
+  is affected; earlier versions were not tested.
+
+  `created` and `expires` must now be `yyyy-MM-ddTHH:mm:ss`, with an optional fraction and an optional `Z` or
+  `±hh:mm`. Without an offset the time is still UTC, and every date that is still read means the same instant as
+  before. **This also refuses dates that are clear but have another form**: `2099-12-31`, `2099-12-31 00:00:00Z`,
+  `2099-12-31T00:00Z` and `12/31/2099`. ZCAP v0.4.0 requires an `expires` that is an XSD date-time.
+  - A delegated capability whose `expires` cannot be read is `MalformedCapability`, at the leaf and for every
+    embedded ancestor. A delegation proof with such a `created`, or such an `expires` of its own (#176), is
+    `InvalidProofTime`, an invocation proof is `StaleProof`, and a revocation request is refused. An empty
+    `created` on a delegation proof still counts as missing.
+  - `VerifyCapabilityProofAsync` reported a delegated capability without an `expires`, or below an ancestor without
+    one, as valid. It now returns `MalformedCapability`, as chain verification already did.
+  - `SignCapabilityAsync` throws `CapabilityValidationException` for an `expires` that cannot be read, and so does
+    `DelegateCapabilityAsync` for a parent that has one. `ValidateCapabilityAsync` returns `false`.
+  - `ZcapTimestamps.Parse` throws `FormatException` for such a value. `ParseOrNull`, `Capability.ExpiresAt` and
+    `Proof.CreatedAt` return null, which means "unreadable", not "no limit".
+
+  To migrate, run `VerifyCapabilityChainDetailedAsync` on the stored capabilities. An affected one is not `Valid`,
+  and unless another proof of a set fails differently, the outcome is `MalformedCapability` or `InvalidProofTime`. Or
+  look, in each capability and the parents embedded in it, for an `Expires` with a null `ExpiresAt`, a delegation
+  proof whose `Created` has a null `CreatedAt`, and a proof's own `expires` in another form. Re-delegate those and
+  what was delegated from them, and revoke the old ones: a capability with a missing or unreadable `expires` can
+  still be revoked. The date can only come from another stack, or from application code that set `Expires` itself.
 - **Vulnerable transitive packages are gone.** 6.0.1 resolved `System.Formats.Cbor` 10.0.8 (through
   DataProofsDotnet) and `Microsoft.Bcl.Cryptography` 10.0.2 (through `Microsoft.IdentityModel.Tokens`), so
   restore reported [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)

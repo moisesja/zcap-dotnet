@@ -44,6 +44,8 @@ public interface ICapabilityService
     /// it (<see cref="Caveat.IsAttenuationOf"/>); parent caveats not given here are inherited
     /// unchanged, so a child can never drop or widen one.</param>
     /// <returns>The delegated capability</returns>
+    /// <exception cref="Exceptions.CapabilityValidationException">The parent uses unsupported content, or its
+    /// <c>expires</c> is not an <c>xsd:dateTime</c> (#185).</exception>
     Task<Capability> DelegateCapabilityAsync(
         Capability parentCapability,
         ControllerSet newController,

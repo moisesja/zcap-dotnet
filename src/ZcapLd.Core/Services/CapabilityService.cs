@@ -120,6 +120,10 @@ public class CapabilityService : ICapabilityService
             throw new ArgumentException($"Delegated target {CanonicalIri.TargetMessage}.",
                 invocationTarget is null ? nameof(parentCapability) : nameof(invocationTarget));
         CapabilityProfile.EnsureSupported(parentCapability, caveats: _caveats);
+        // An unreadable parent date would be inherited, or would leave an explicit one unbounded (#185).
+        if (parentCapability.Expires is not null && parentCapability.ExpiresAt is null)
+            throw new CapabilityValidationException(
+                $"The parent capability's expires {ZcapTimestamps.RequirementMessage}.");
         var caveatEntries = CaveatJsonEncoder.Outside(() => BuildCaveats(parentCapability, caveats));
         if (!InvocationTargetPolicy.IsValid(target, parentCapability.InvocationTarget, allowAttenuation: true))
             throw new ArgumentException("Delegated target must match or narrow the parent target.", nameof(invocationTarget));
@@ -346,8 +350,8 @@ public class CapabilityService : ICapabilityService
                     return Task.FromResult(false);
                 }
 
-                // MUST have expires
-                if (capability.Expires == null)
+                // MUST have a readable expires
+                if (capability.ExpiresAt is null)
                 {
                     return Task.FromResult(false);
                 }

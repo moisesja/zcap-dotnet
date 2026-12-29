@@ -455,7 +455,8 @@ public class VerificationService : IVerificationService
         Capability? explicitRoot = null,
         bool applyCreatedCheck = true,
         bool applyCaveatPolicy = true,
-        bool applyProofExpiry = true)
+        bool applyProofExpiry = true,
+        bool requireDelegatedExpires = true)
     {
         try
         {
@@ -557,6 +558,18 @@ public class VerificationService : IVerificationService
             {
                 return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                     "Delegation signer is not authorized by the parent capability's controller.");
+            }
+
+            // A delegated capability MUST carry an `expires` (MUST-15), and one that cannot be read counts as
+            // missing (#185). Here, so that it covers every link of every path: without it the capability would
+            // never expire, and could outlive its parent, because the comparisons below skip a null date.
+            // Skipped for revocation (requireDelegatedExpires == false): refusing to authorize the removal of
+            // such a capability would be backwards, as for the #73 and #99 exemptions.
+            if (requireDelegatedExpires && capability.ExpiresAt is null)
+            {
+                return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
+                    $"Delegated capability '{capability.Id}' MUST include an expiration (expires), which " +
+                    $"{ZcapTimestamps.RequirementMessage}.");
             }
 
             // The standalone proof check must also reject a child broader than its parent
@@ -1178,10 +1191,9 @@ public class VerificationService : IVerificationService
     /// </list>
     /// Returns <see langword="null"/> when the proof's <c>created</c> is acceptable; otherwise a
     /// fail-closed <see cref="VerificationResult"/> carrying <see cref="VerificationOutcome.InvalidProofTime"/>.
-    /// Reads the raw <see cref="Proof.Created"/> string and parses defensively rather than touching
-    /// <see cref="Proof.CreatedAt"/> (which <em>throws</em> on a non-empty unparseable value), so the
-    /// unparseable case surfaces as <see cref="VerificationOutcome.InvalidProofTime"/> here rather than
-    /// being reclassified as <see cref="VerificationOutcome.InvalidDelegation"/> by the per-proof catch.
+    /// Reads the raw <see cref="Proof.Created"/> string, because <see cref="Proof.CreatedAt"/> is null both for a
+    /// missing value and for one that cannot be read. The exception is caught here, so the second case is not
+    /// reclassified as <see cref="VerificationOutcome.InvalidDelegation"/> by the per-proof catch.
     /// </summary>
     private VerificationResult? CheckDelegationProofCreated(Proof proof)
     {
@@ -1202,8 +1214,8 @@ public class VerificationService : IVerificationService
         }
         catch (FormatException)
         {
-            // Present but not ISO-8601: provably malformed, always rejected (no legitimate-capability
-            // compat surface). Catch FormatException ONLY so a genuine fault is not masked here.
+            // Present but not an xsd:dateTime: always rejected. Catch FormatException ONLY so a genuine fault
+            // is not masked here.
             return VerificationResult.Fail(VerificationOutcome.InvalidProofTime,
                 "Delegation proof created timestamp is unparseable.");
         }
@@ -1372,7 +1384,9 @@ public class VerificationService : IVerificationService
     /// </para>
     /// <para>
     /// <paramref name="applyProofExpiry"/> gates the per-link check of the delegation proof's own
-    /// <c>expires</c> (#176), which the revocation-authorization path skips for that reason too.
+    /// <c>expires</c> (#176), and <paramref name="requireDelegatedExpires"/> the refusal of a delegated link
+    /// whose <c>expires</c> is missing or unreadable (#185). The revocation-authorization path skips both for
+    /// that reason too.
     /// </para>
     /// <para>
     /// <paramref name="applyCaveatPolicy"/> gates caveat policy (<see cref="Caveat.Validate"/> and
@@ -1460,7 +1474,7 @@ public class VerificationService : IVerificationService
                         linkResult = await VerifySingleDelegationProofAsync(
                             child, linkProof, parent, requireParentAuthorization: true,
                             applyCreatedCheck: applyCreatedCheck, applyCaveatPolicy: applyCaveatPolicy,
-                            applyProofExpiry: applyProofExpiry);
+                            applyProofExpiry: applyProofExpiry, requireDelegatedExpires: requireDelegatedExpires);
                         // A failed key lookup says nothing about the link, so another candidate that shares it
                         // asks again (#179). Each candidate stops at its first fault, so MaxChainCandidates bounds
                         // the lookups. A later fault is memoized: asking again would repeat the signature check.
@@ -1476,21 +1490,9 @@ public class VerificationService : IVerificationService
                     return VerificationResult.Fail(VerificationOutcome.AttenuationViolation,
                         $"Capability '{child.Id}' exceeds the authority of its parent '{parent.Id}'.");
 
-                // Delegated zcaps MUST carry an expiration (ZCAP-LD MUST-15). Enforced HERE on the
-                // verification path — the crypto paths never call CapabilityService.ValidateCapabilityAsync,
-                // where the create-time check lives — so without this a delegated capability that simply
-                // omits `expires` is accepted, treated as never-expiring, and slips past the attenuation
-                // comparison (which only fires when both sides have a value), letting a child outlive a
-                // short-lived parent indefinitely. Every non-root link (chain[1..]) is delegated, so this
-                // applies to all of them. Skipped on the revocation-authorization path
-                // (requireDelegatedExpires == false) so a non-expiring delegation stays REVOCABLE —
-                // refusing to authorize its removal would be backwards (mirrors the #73/#99 carve-outs).
+                // Verify expiration hasn't passed. Null only for revocation: VerifySingleDelegationProofAsync has
+                // refused a missing or unreadable date otherwise (#185).
                 var childExpiresAt = child.ExpiresAt;
-                if (requireDelegatedExpires && childExpiresAt is null)
-                    return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
-                        $"Delegated capability '{child.Id}' MUST include an expiration (expires).");
-
-                // Verify expiration hasn't passed
                 if (childExpiresAt.HasValue && childExpiresAt.Value < DateTime.UtcNow)
                     return VerificationResult.Fail(VerificationOutcome.Expired,
                         $"Capability '{child.Id}' in the chain has expired.");
@@ -2941,10 +2943,10 @@ public class VerificationService : IVerificationService
             //
             // Do NOT apply the opt-in 3-month expiration ceiling (Issue #73), the delegation-proof
             // `created` soundness check (Issue #99), the delegation proof's own `expires` (#176), nor the
-            // delegated-`expires` MUST here: revocation must stay possible for a long-lived,
-            // malformed-`created`, expired-proof or non-expiring delegation — refusing to authorize its
-            // removal would be exactly backwards. All four are constraints on accepting/invoking a zcap,
-            // not on revoking one.
+            // delegated-`expires` MUST here, which also covers a date that cannot be read (#185): revocation
+            // must stay possible for a long-lived, malformed-`created`, expired-proof or non-expiring
+            // delegation — refusing to authorize its removal would be exactly backwards. All four are
+            // constraints on accepting/invoking a zcap, not on revoking one.
             // Caveat policy (Validate, IsAttenuationOf) is skipped for the same reason; caveat integrity
             // (registered types, declared parameters, signed context) is still required (#157).
             //
@@ -3028,7 +3030,8 @@ public class VerificationService : IVerificationService
 
             var verified = await VerifySingleDelegationProofAsync(
                 leaf, proof, parent, requireParentAuthorization: true,
-                applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false);
+                applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false,
+                requireDelegatedExpires: false);
             if (verified.IsValid)
                 scopes.Add(scope);
             else if (verified.Fault is OperationCanceledException)

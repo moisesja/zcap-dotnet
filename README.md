@@ -224,8 +224,11 @@ embedded parent).
 > `controller` values: a chain whose last controller uses another form still verifies, and only its
 > invocations fail (see the CHANGELOG). An invocation whose key can never resolve returns `InvalidSignature`
 > instead of `CouldNotVerify`, so check code that switches on the outcome. A proof's own `expires`, which zcap
-> never writes but another stack may, is now enforced, and a null proof member is refused. zcap's own API and
-> proof bytes are unchanged, and other 6.x capabilities still verify.
+> never writes but another stack may, is now enforced, and a null proof member is refused. A `created` or
+> `expires` must be an `xsd:dateTime` such as `2027-01-31T00:00:00Z`: a capability whose date has another form,
+> for example `2027-01-31` or `23:59:59`, is refused and must be re-delegated, and `ZcapTimestamps.Parse` throws
+> for such a value. zcap's own method signatures and proof bytes are unchanged, and other 6.x capabilities still
+> verify.
 
 ## Revocation Extensibility
 

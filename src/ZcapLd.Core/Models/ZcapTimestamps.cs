@@ -1,25 +1,33 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace ZcapLd.Core.Models;
 
 /// <summary>
-/// Helpers for formatting and parsing ZCAP-LD timestamp strings (`Proof.Created`, `Capability.Expires`).
-///
-/// Timestamps are stored as opaque on-the-wire strings to preserve byte equivalence with whatever
-/// language signed the document. Cross-stack JCS verification depends on this — every other Data
-/// Integrity verifier (zcap-py, JS, Rust) JCS-canonicalizes the timestamp string verbatim, so any
-/// re-serialization at canonicalization time would diverge.
-///
-/// `Format` writes 6-digit microsecond ISO-8601 UTC (`yyyy-MM-ddTHH:mm:ss.ffffffZ`); `Parse` accepts
-/// any ISO-8601-shaped value and returns a UTC `DateTime`.
+/// Formats and parses the ZCAP-LD timestamp strings <c>created</c> and <c>expires</c>.
+/// <para>
+/// The models keep each timestamp as the string on the wire, because the signature covers that exact
+/// string: writing it back in another form would break the proof.
+/// </para>
+/// <para>
+/// The contexts type these terms as <c>xsd:dateTime</c>, and <see cref="Parse"/> and
+/// <see cref="ParseOrNull"/> read that form only (#185): <c>yyyy-MM-ddTHH:mm:ss</c>, an optional fraction
+/// of any length, and an optional <c>Z</c> or <c>±hh:mm</c> offset of at most 14 hours. XSD also
+/// allows the year 0000, years without four digits, the hour <c>24</c> and instants outside the UTC years
+/// 0001 to 9999, which are not read here. Rounding to 100 ns can push the last second of 9999 out of that
+/// range.
+/// </para>
 /// </summary>
-public static class ZcapTimestamps
+public static partial class ZcapTimestamps
 {
     /// <summary>
     /// Canonical format used when zcap-dotnet generates a fresh timestamp.
     /// 6-digit microsecond precision aligns with the broader Data Integrity ecosystem.
     /// </summary>
     public const string CanonicalFormat = "yyyy-MM-ddTHH:mm:ss.ffffffZ";
+
+    /// <summary>Completes "The … " in the message for a value that is not read.</summary>
+    internal const string RequirementMessage = "must be an xsd:dateTime such as 2027-01-31T00:00:00Z";
 
     /// <summary>
     /// Formats a DateTime as a canonical ISO-8601 UTC string with microsecond precision.
@@ -37,26 +45,32 @@ public static class ZcapTimestamps
     public static string? FormatOrNull(DateTime? value) => value.HasValue ? Format(value.Value) : null;
 
     /// <summary>
-    /// Parses any ISO-8601-shaped timestamp into a UTC <see cref="DateTime"/>.
-    /// Strings with a timezone offset are converted to UTC; strings <em>without</em> an offset are
-    /// treated as UTC (<see cref="DateTimeStyles.AssumeUniversal"/>) — NOT in the verifier's local
-    /// timezone. Without this, an offsetless <c>expires</c>/<c>created</c> from a cross-stack signer
-    /// (zcap-py/JS/Rust may emit one — ISO-8601 permits omitting the offset) would be read in the
-    /// host timezone, so two verifiers in different zones would disagree on expiry/freshness by up to
-    /// ~26 hours. Throws <see cref="FormatException"/> on an unparseable value (callers that must not
-    /// throw use <see cref="ParseOrNull"/>).
+    /// Parses an <c>xsd:dateTime</c> into a UTC <see cref="DateTime"/>. A value with an offset is
+    /// converted to UTC, and one <em>without</em> an offset is read as UTC, never in the verifier's local
+    /// timezone: two verifiers in different zones would otherwise disagree on expiry and freshness by up
+    /// to ~26 hours. Digits beyond 100 ns are rounded.
     /// </summary>
-    public static DateTime Parse(string value) =>
-        DateTimeOffset.Parse(value, CultureInfo.InvariantCulture, AssumeUtcStyles).UtcDateTime;
+    /// <exception cref="ArgumentNullException"><paramref name="value"/> is null.</exception>
+    /// <exception cref="FormatException">
+    /// <paramref name="value"/> is anything else, including a date alone or a time alone. Callers that must
+    /// not throw use <see cref="ParseOrNull"/>.
+    /// </exception>
+    public static DateTime Parse(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        return ParseOrNull(value) ?? throw new FormatException($"The timestamp {RequirementMessage}.");
+    }
 
     /// <summary>
-    /// Total counterpart of <see cref="Parse"/>: returns null when the input is null/empty
-    /// <em>or unparseable</em> (never throws), so the parsed <c>expires</c>/<c>created</c> views on
-    /// the models are total functions. Offsetless values are still treated as UTC.
+    /// Total counterpart of <see cref="Parse"/>: returns null, and never throws, when the input is null or
+    /// is not an <c>xsd:dateTime</c>. A null result for a value that is present means "unreadable", not "no
+    /// limit", so a caller that enforces the timestamp must refuse it.
     /// </summary>
     public static DateTime? ParseOrNull(string? value)
     {
-        if (string.IsNullOrEmpty(value))
+        // The shape is checked first because DateTimeOffset also reads informal text and completes it from
+        // the current date: "23:59:59" meant today at every check, so it never expired (#185).
+        if (value is null || !DateTimeShape().IsMatch(value))
             return null;
 
         return DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, AssumeUtcStyles, out var parsed)
@@ -69,4 +83,10 @@ public static class ZcapTimestamps
     /// </summary>
     private const DateTimeStyles AssumeUtcStyles =
         DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal;
+
+    // [0-9] and \z, because \d also matches non-ASCII digits and $ also matches before a final newline.
+    [GeneratedRegex(
+        @"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})?\z",
+        RegexOptions.CultureInvariant)]
+    private static partial Regex DateTimeShape();
 }
