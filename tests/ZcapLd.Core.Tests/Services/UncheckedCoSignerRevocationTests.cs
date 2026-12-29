@@ -49,11 +49,13 @@ public class UncheckedCoSignerRevocationTests
     {
         public Dictionary<string, Func<VerificationRelationshipAuthorizationResult>> Down { get; } = [];
         public List<string> Asked { get; } = [];
+        public List<(string Controller, string Method)> Questions { get; } = [];
 
         public async Task<VerificationRelationshipAuthorizationResult> IsAuthorizedForRelationshipAsync(
             string controllerDid, string verificationMethodDidUrl, VerificationRelationship relationship, CancellationToken ct = default)
         {
             Asked.Add(controllerDid);
+            Questions.Add((controllerDid, verificationMethodDidUrl));
             return Down.TryGetValue(controllerDid, out var answer)
                 ? answer()
                 : await inner.IsAuthorizedForRelationshipAsync(controllerDid, verificationMethodDidUrl, relationship, ct);
@@ -65,9 +67,14 @@ public class UncheckedCoSignerRevocationTests
     {
         private readonly InMemoryRootCapabilityResolver _inner = new();
         public Dictionary<string, Exception> Down { get; } = [];
+        public List<string> Asked { get; } = [];
         public Capability Register(Capability root) => _inner.Register(root);
+
         public Task<Capability?> ResolveRootAsync(string rootCapabilityId)
-            => Down.TryGetValue(rootCapabilityId, out var fault) ? throw fault : _inner.ResolveRootAsync(rootCapabilityId);
+        {
+            Asked.Add(rootCapabilityId);
+            return Down.TryGetValue(rootCapabilityId, out var fault) ? throw fault : _inner.ResolveRootAsync(rootCapabilityId);
+        }
     }
 
     private static Capability With(Capability capability, params Proof[] proofs)
@@ -677,6 +684,71 @@ public class UncheckedCoSignerRevocationTests
         (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeFalse("Bob's document might list any of these signers");
 
         _controllers.Asked.Count(did => did == leaf.Bob).Should().Be(2);
+    }
+
+    [Fact(DisplayName = "A root that cannot be looked up is asked for once by each search")]
+    public async Task RootThatCannotBeLookedUp_IsAskedForOnceBySearch()
+    {
+        var leaf = await CoSignedAsync();
+        var root = leaf.Capability.ParentCapability!;
+        var lapsed = await SignAsync(leaf.Capability, leaf.Alice, [root]);
+        await ProofMemberSigner.ResignAsync(_dids, leaf.Capability, leaf.Alice, "expires",
+            JsonSerializer.SerializeToElement(ZcapTimestamps.Format(DateTime.UtcNow.AddMinutes(-5))), lapsed);
+        _roots.Down[root] = new HttpRequestException("down");
+
+        (await RevokeAsync(With(leaf.Capability, [lapsed, .. Enumerable.Repeat(leaf.AliceProof, 12)]), leaf.Alice)).Should().BeFalse();
+        _roots.Asked.Count(id => id == root).Should().Be(2, "a second search follows the lapsed proof");
+
+        EndOutage();
+        (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "A controller is asked once about each signer it refuses")]
+    public async Task ControllersThatRefuse_AreAskedOnceForEachSigner()
+    {
+        var leaf = await CoSignedAsync();
+        var lapsed = Junk(leaf, "did:web:lapsed.example");
+        lapsed.AdditionalProperties = new() { ["expires"] = JsonSerializer.SerializeToElement("2020-01-01T00:00:00Z") };
+        var junk = Enumerable.Range(0, 5).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        _controllers.Questions.Clear();
+
+        (await RevokeAsync(With(leaf.Capability, [leaf.AliceProof, lapsed, .. junk]), leaf.Alice)).Should().BeTrue();
+
+        _controllers.Questions.Where(question => question.Method.StartsWith("did:web:", StringComparison.Ordinal))
+            .Should().OnlyHaveUniqueItems("the second search knows the refusals of the first").And.HaveCount(6 * 2);
+    }
+
+    [Fact(DisplayName = "An unscoped record is read once, not for every delegator on the capability")]
+    public async Task UnscopedRecord_IsNotReadForEveryDelegator()
+    {
+        var leaf = await CoSignedAsync();
+        var store = new CountingStore();
+        var verifier = new VerificationService(_keys, new RevocationService(store), _nonces, nonceWindow: null, logger: _log,
+            relationshipResolver: _controllers, rootResolver: _roots);
+        await new RevocationService(store).RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Unscoped, RevokedBy = "did:example:operator",
+        });
+        var junk = Enumerable.Range(0, 200).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        store.Reads = 0;
+
+        (await verifier.RevokeCapabilityAsync(With(leaf.Capability, [leaf.AliceProof, .. junk]),
+            await RequestAsync(leaf.Capability, leaf.Alice))).Should().BeTrue("the record covers every delegator");
+
+        store.Reads.Should().BeLessThan(10);
+    }
+
+    private sealed class CountingStore : IRevocationStore
+    {
+        private readonly InMemoryRevocationStore _inner = new();
+        public int Reads { get; set; }
+        public Task UpsertAsync(RevocationRecord record, CancellationToken ct = default) => _inner.UpsertAsync(record, ct);
+        public Task<IReadOnlyList<RevocationRecord>> GetAsync(IReadOnlyCollection<string> keys, CancellationToken ct = default)
+        {
+            Reads++;
+            return _inner.GetAsync(keys, ct);
+        }
+        public Task DeleteAsync(string key, CancellationToken ct = default) => _inner.DeleteAsync(key, ct);
     }
 
     [Fact(DisplayName = "A proof whose own date passes while the revocation is running is recorded")]

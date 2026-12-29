@@ -46,6 +46,9 @@ public class VerificationService : IVerificationService
     /// with one proof per link names exactly one.
     /// </summary>
     internal const int MaxChainCandidates = 16;
+
+    // Long enough for a did:key with a post-quantum key, which has a few thousand characters.
+    private const int MaxLoggedNameLength = 4096;
     private const string RootIdPrefix = "urn:zcap:root:";
     private const string ZcapV1Context = ZcapSuiteCatalog.ZcapContextUrl;
     private const string StaleInvocationProofMessage =
@@ -448,9 +451,10 @@ public class VerificationService : IVerificationService
     }
 
     /// <summary>
-    /// Verifies one delegation proof. <paramref name="unreachableControllers"/> is set for a revocation, which has
+    /// Verifies one delegation proof. <paramref name="controllers"/> is set for a revocation, which has
     /// to know whether a proof could ever verify (#195): the controllers of the parent, which is verified by
     /// then, are asked before the signer's key is looked up, and one that cannot be asked is a fault, not a refusal.
+    /// <paramref name="signatureOnly"/> asks only whether its signer signed the proof, whatever its chain says.
     /// </summary>
     private async Task<VerificationResult> VerifySingleDelegationProofAsync(
         Capability capability,
@@ -462,7 +466,8 @@ public class VerificationService : IVerificationService
         bool applyCaveatPolicy = true,
         bool applyProofExpiry = true,
         bool requireDelegatedExpires = true,
-        Dictionary<string, Exception>? unreachableControllers = null)
+        ControllerAnswers? controllers = null,
+        bool signatureOnly = false)
     {
         try
         {
@@ -484,8 +489,10 @@ public class VerificationService : IVerificationService
             // Acquire the immediate parent. The chain-walk caller supplies it directly; the
             // standalone path derives it from the proof chain — an embedded last entry for a deeper
             // delegation, or the resolved root (by id) for a first-level delegation (Issue #50).
-            var parentCapability = parentCapabilityOverride
-                ?? await ResolveImmediateParentAsync(capability, proof.CapabilityChain, explicitRoot);
+            var parentCapability = signatureOnly
+                ? null
+                : parentCapabilityOverride
+                  ?? await ResolveImmediateParentAsync(capability, proof.CapabilityChain, explicitRoot);
             if (parentCapability == null && requireParentAuthorization)
             {
                 // Without parent context, standalone authorization cannot be proven.
@@ -511,16 +518,17 @@ public class VerificationService : IVerificationService
 
             // A signer that the parent does not list is refused for good, whatever its host says. Looking its
             // key up first would let a junk proof that names a dead host keep a revocation from succeeding (#195).
-            // The parent is verified or a trusted root here, so its controllers are not the holder's to choose.
-            var authorizedFirst = unreachableControllers is not null && parentCapability is not null &&
+            // The parent is verified or a trusted root here, so only someone who may delegate under a trusted root
+            // can choose its controllers.
+            var authorizedFirst = controllers is not null && parentCapability is not null &&
                                   !string.IsNullOrEmpty(proof.VerificationMethod);
             if (authorizedFirst)
             {
                 switch (await CheckControllersAsync(proof.VerificationMethod, parentCapability!,
-                            VerificationRelationship.CapabilityDelegation, unreachable: unreachableControllers))
+                            VerificationRelationship.CapabilityDelegation, controllers))
                 {
                     case null:
-                        return LinkFault(UnreachableController(parentCapability!, unreachableControllers!));
+                        return LinkFault(UnreachableController(parentCapability!, controllers!));
                     case false:
                         return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                             "Delegation signer is not authorized by the parent capability's controller.");
@@ -1500,7 +1508,7 @@ public class VerificationService : IVerificationService
                             child, linkProof, parent, requireParentAuthorization: true,
                             applyCreatedCheck: applyCreatedCheck, applyCaveatPolicy: applyCaveatPolicy,
                             applyProofExpiry: applyProofExpiry, requireDelegatedExpires: requireDelegatedExpires,
-                            unreachableControllers: search.UnreachableControllers);
+                            controllers: search.Controllers);
                         // A failed key lookup says nothing about the link, so another candidate that shares it
                         // asks again (#179). Each candidate stops at its first fault, so MaxChainCandidates bounds
                         // the lookups. A later fault is memoized: asking again would repeat the signature check.
@@ -1626,7 +1634,7 @@ public class VerificationService : IVerificationService
     /// Work shared by the candidates of one chain search. Candidates usually share their links (the
     /// proofs of a set embed copies of the same ancestors), so each result is computed once per call:
     /// a link's verification by the RFC 8785 content of child, proof and parent, roots by id, profile
-    /// validation by reference, and the controllers already refused for a revoker.
+    /// validation by reference, and what a revocation learnt about controllers.
     /// Everything memoized depends only on that input and on verifier state that is fixed for the call, so a
     /// link whose key lookup faulted is not memoized (#179).
     /// </summary>
@@ -1637,15 +1645,14 @@ public class VerificationService : IVerificationService
         public Dictionary<string, VerificationResult> Links { get; } = new(StringComparer.Ordinal);
         public Dictionary<string, Capability> Roots { get; } = new(StringComparer.Ordinal);
         public HashSet<Capability> Validated { get; } = new(ReferenceEqualityComparer.Instance);
-        public HashSet<string> RefusedControllers { get; init; } = new(StringComparer.Ordinal);
 
-        /// <summary>
-        /// Set when the search looks for every chain to revoke instead of one to accept (#195): the controllers
-        /// that could not be asked, and why. Each is asked once, so a host that never answers costs one timeout.
-        /// </summary>
-        public Dictionary<string, Exception>? UnreachableControllers { get; init; }
+        /// <summary>Set when the search looks for every chain to revoke instead of one to accept (#195).</summary>
+        public ControllerAnswers? Controllers { get; init; }
 
-        public bool ForRevocation => UnreachableControllers is not null;
+        public bool ForRevocation => Controllers is not null;
+
+        /// <summary>The roots that a revocation could not look up. Each is asked for once in a search.</summary>
+        public Dictionary<string, CapabilityValidationException> UnreachableRoots { get; } = new(StringComparer.Ordinal);
 
         /// <summary>The search met a proof past its own <c>expires</c> (or with an unparseable one).</summary>
         public bool HasExpiredProof { get; set; }
@@ -1663,6 +1670,12 @@ public class VerificationService : IVerificationService
         /// <summary>The scopes of the chains that verify, or may do so later, but are not the revoker's to revoke.</summary>
         public HashSet<RevocationScope> OutOfReach { get; } = [];
 
+        /// <summary>
+        /// The leaf's proofs that name a chain written in a form this verifier refuses to read, and what it refused.
+        /// RDFC signs statements, not their spelling, so the same proof may verify in another copy.
+        /// </summary>
+        public Dictionary<Proof, CapabilityValidationException> Unread { get; } = new(ReferenceEqualityComparer.Instance);
+
         public void MarkUnchecked(Proof? leafProof, VerificationResult fault)
         {
             // Without a usable signer the proof cannot verify later either.
@@ -1676,10 +1689,13 @@ public class VerificationService : IVerificationService
         public string LinkKey(Capability child, Proof proof, Capability parent)
             => $"{ContentKey(child)}|{ContentKey(proof)}|{ContentKey(parent)}";
 
-        /// <summary>Whether two <c>capabilityChain</c>s name the same ancestors and embed the same parent.</summary>
+        /// <summary>
+        /// Whether two <c>capabilityChain</c>s name the same ancestors and embed the same parent. A chain of one
+        /// names only the root, which is the verifier's own, so there the id says it all.
+        /// </summary>
         public bool IsSameChain(object[] first, object[] second)
             => ChainIds(first).SequenceEqual(ChainIds(second), StringComparer.Ordinal) &&
-               ContentKey(first[^1]) == ContentKey(second[^1]);
+               (first.Length == 1 || ContentKey(first[^1]) == ContentKey(second[^1]));
 
         private string ContentKey(object value)
         {
@@ -1761,6 +1777,9 @@ public class VerificationService : IVerificationService
                 fault = WorseFault(fault, result);
                 search.MarkUnchecked(candidate.LinkProofs[^1], result);
             }
+            else if (search.ForRevocation && result.Outcome == VerificationOutcome.MalformedCapability &&
+                     candidate.LinkProofs[^1] is { } leafProof)
+                search.Unread.TryAdd(leafProof, new CapabilityValidationException(result.Message ?? "The chain is malformed."));
             (lastFailure, lastResult) = (null, result.IsValid
                 ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "The verified chain was not accepted.")
                 : result);
@@ -1932,6 +1951,12 @@ public class VerificationService : IVerificationService
 
             if (failure is not null)
             {
+                // The chain names the right parent, but not in the right form. A first-level chain that is in the
+                // right form failed at the root, and that is the root resolver's answer.
+                if (search.ForRevocation && IsExpectedFailure(failure) &&
+                    string.Equals(ExtractCapabilityId(rawChain[^1]), current.ParentCapability, StringComparison.Ordinal) &&
+                    !(rawChain.Length == 1 && TryExtractStringValue(rawChain[0]) is not null))
+                    search.Unread.TryAdd(belowProofs.IsEmpty ? proof : belowProofs[0]!, failure);
                 yield return Failed(failure, proof);
                 continue;
             }
@@ -1992,10 +2017,20 @@ public class VerificationService : IVerificationService
             RequireCanonicalIds(); // the root's id, before the resolver is asked for it
             if (search is null)
                 return await ResolveRootCapabilityAsync(chainRootId, explicitRoot);
-            if (!search.Roots.TryGetValue(chainRootId, out var root))
-                search.Roots[chainRootId] = root = await ResolveRootCapabilityAsync(
+            if (search.Roots.TryGetValue(chainRootId, out var root))
+                return root;
+            if (search.UnreachableRoots.TryGetValue(chainRootId, out var known))
+                throw new CapabilityValidationException(known.Message, known.InnerException!);
+            try
+            {
+                return search.Roots[chainRootId] = await ResolveRootCapabilityAsync(
                     chainRootId, explicitRoot, markFaults: search.ForRevocation);
-            return root;
+            }
+            catch (InvalidOperationException ex) when (search.ForRevocation)
+            {
+                search.UnreachableRoots[chainRootId] = new CapabilityValidationException(ex.Message, ex);
+                throw;
+            }
         }
 
         // Deeper delegation: [rootId, ...ancestorIds, {immediate parent embedded}].
@@ -2018,6 +2053,9 @@ public class VerificationService : IVerificationService
             throw new CapabilityValidationException(
                 $"Embedded parent capability ID '{embeddedParent.Id}' does not match parentCapability '{parentId}'.");
         }
+
+        if (search is { ForRevocation: true })
+            embeddedParent = WithCompactPurposes(embeddedParent);
 
         // Every entry before the embedded parent MUST be an ancestor id STRING — never an embedded
         // object (root and ancestors are by reference only), with no duplicates, and the immediate
@@ -2292,14 +2330,13 @@ public class VerificationService : IVerificationService
     /// <see cref="IsControllerAuthorizedAsync"/> with a third answer: <see langword="null"/> when no controller
     /// authorizes the method, but one could not be asked, so a later try may answer otherwise. An
     /// <see cref="IsExpectedResolutionError">expected</see> resolution error is an answer.
-    /// <paramref name="refused"/> collects the controllers that refuse this method and relationship.
-    /// <paramref name="unreachable"/>, set for a revocation, collects those that could not be asked; they are not
-    /// asked again, and a resolver that throws counts as one, as in <see cref="CompositeDidResolver"/>. The caller
-    /// then logs the ones that mattered, so they are not a Warning here.
+    /// <paramref name="known"/>, set for a revocation, collects the controllers that refuse the method and those that
+    /// could not be asked. Neither are asked again, and a resolver that throws counts as unreachable, as in
+    /// <see cref="CompositeDidResolver"/>. The caller then logs the ones that mattered, so they are not a Warning here.
     /// </summary>
     private async Task<bool?> CheckControllersAsync(
         string verificationMethod, Capability capability, VerificationRelationship relationship,
-        HashSet<string>? refused = null, Dictionary<string, Exception>? unreachable = null)
+        ControllerAnswers? known = null)
     {
         if (capability.Controller is null || capability.Controller.IsEmpty)
             return false;
@@ -2307,11 +2344,11 @@ public class VerificationService : IVerificationService
         bool? answer = false;
         foreach (var controller in capability.Controller.Values)
         {
-            // Within one search the method and relationship are fixed, so a refusal holds for every chain.
-            // Only refusals are remembered: a controller that authorized one chain stays usable on another.
-            if (refused is not null && refused.Contains(controller))
+            // The relationship is the same for the whole revocation, so a refusal holds for every chain. Only
+            // refusals are remembered: a controller that authorized one chain stays usable on another.
+            if (known is not null && known.Refused.Contains((verificationMethod, controller)))
                 continue;
-            if (unreachable is not null && unreachable.ContainsKey(controller))
+            if (known is not null && known.Unreachable.ContainsKey(controller))
             {
                 answer = null;
                 continue;
@@ -2324,7 +2361,7 @@ public class VerificationService : IVerificationService
                 result = await _relationshipResolver.IsAuthorizedForRelationshipAsync(
                     controller, verificationMethod, relationship);
             }
-            catch (Exception ex) when (unreachable is not null)
+            catch (Exception ex) when (known is not null)
             {
                 thrown = ex;
                 result = VerificationRelationshipAuthorizationResult.NotResolvable(
@@ -2343,19 +2380,19 @@ public class VerificationService : IVerificationService
                     // resolution error code (possible transient/infrastructure fault on a legitimate
                     // controller) stays at Warning.
                     _logger.Log(
-                        unreachable is not null || IsExpectedResolutionError(result.ResolutionError)
+                        known is not null || IsExpectedResolutionError(result.ResolutionError)
                             ? LogLevel.Debug
                             : LogLevel.Warning,
                         "Controller '{Controller}' could not be resolved during {Relationship} authorization: {Error} — {Message}",
                         controller, relationship, result.ResolutionError, result.Message);
                     if (IsExpectedResolutionError(result.ResolutionError))
                     {
-                        refused?.Add(controller);
+                        known?.Refused.Add((verificationMethod, controller));
                     }
                     else
                     {
                         answer = null;
-                        unreachable?.Add(controller, thrown ?? new InvalidOperationException(
+                        known?.Unreachable.Add(controller, thrown ?? new InvalidOperationException(
                             $"{result.ResolutionError}: {result.Message}"));
                     }
                     break;
@@ -2363,7 +2400,7 @@ public class VerificationService : IVerificationService
                     _logger.LogDebug(
                         "Verification method not authorized by controller '{Controller}' for {Relationship}.",
                         controller, relationship);
-                    refused?.Add(controller);
+                    known?.Refused.Add((verificationMethod, controller));
                     break;
             }
         }
@@ -2373,11 +2410,24 @@ public class VerificationService : IVerificationService
 
     /// <summary>The fault to report when <see cref="CheckControllersAsync"/> had no answer for <paramref name="capability"/>.</summary>
     private static InvalidOperationException UnreachableController(
-        Capability capability, Dictionary<string, Exception> unreachable)
+        Capability capability, ControllerAnswers known)
     {
-        var controller = capability.Controller!.Values.First(unreachable.ContainsKey);
+        var controller = capability.Controller!.Values.First(known.Unreachable.ContainsKey);
         return new($"Controller '{controller}' of capability '{capability.Id}' could not be resolved: " +
-                   unreachable[controller].Message, unreachable[controller]);
+                   known.Unreachable[controller].Message, known.Unreachable[controller]);
+    }
+
+    /// <summary>What one revocation has learnt about controllers and <c>capabilityDelegation</c> (#195).</summary>
+    private sealed class ControllerAnswers
+    {
+        /// <summary>The verification methods that a controller does not authorize.</summary>
+        public HashSet<(string VerificationMethod, string Controller)> Refused { get; init; } = [];
+
+        /// <summary>
+        /// The controllers that could not be asked, and why. Each is asked once, so a host that never answers costs
+        /// one timeout.
+        /// </summary>
+        public Dictionary<string, Exception> Unreachable { get; } = new(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -3073,6 +3123,7 @@ public class VerificationService : IVerificationService
         Capability capability, string verificationMethod, Capability? explicitRoot)
     {
         var grants = new List<RevocationGrant>();
+        bool? isRevokedOnEveryLink = null;
         bool IsGranted(RevocationScope scope) => grants.Any(grant => grant.Scope == scope);
         try
         {
@@ -3142,21 +3193,24 @@ public class VerificationService : IVerificationService
             // match left alive (#195). The first search follows the proofs that verification follows, so it
             // finds every chain this verifier could accept. A second one adds the chains that only a proof's
             // own `expires` keeps it from accepting: a verifier with a slower clock may not agree.
+            // A delegation proof that verification passes over because of how it writes its purpose is followed too:
+            // the holder may have a copy that writes it as the compact term.
+            capability = WithCompactPurposes(capability);
             (List<Capability> Chain, Proof LeafProof)? firstGranted = null;
-            var live = new ChainSearch { UnreachableControllers = new(StringComparer.Ordinal) };
+            var live = new ChainSearch { Controllers = new() };
             await RecordChainsAsync(live, applyProofExpiry: true);
             var all = live;
             if (live.HasExpiredProof)
             {
-                all = new ChainSearch
-                {
-                    RefusedControllers = live.RefusedControllers, UnreachableControllers = live.UnreachableControllers
-                };
+                all = new ChainSearch { Controllers = live.Controllers };
                 await RecordChainsAsync(all, applyProofExpiry: false);
             }
 
-            if (firstGranted is { } granted && (live.Cut || all.Cut || live.Unchecked.Count + all.Unchecked.Count > 0))
+            if (firstGranted is { } granted && (live.Cut || all.Cut || live.Unread.Count + all.Unread.Count > 0 ||
+                                                live.Unchecked.Count + all.Unchecked.Count > 0))
                 await RecordCoSignersAsync(granted.Chain, granted.LeafProof);
+            if (grants.Count > 0)
+                await CheckUnreadAsync();
 
             var faults = live.Unchecked.Concat(all.Unchecked).ToList();
             if (grants.Count == 0)
@@ -3178,7 +3232,7 @@ public class VerificationService : IVerificationService
                 _logger.LogWarning(
                     WorstFault(faults.Where(entry => omitted.Contains(entry.Key))),
                     "The revocation of {CapabilityId} omits a co-signer that could not be checked: {Delegators}",
-                    capability.Id, string.Join(", ", omitted.Select(scope => scope.Delegator)));
+                    capability.Id, NamesForLog(omitted));
             }
 
             // Only the first search decides: this verifier refuses what the second one adds. Past the limit
@@ -3190,8 +3244,12 @@ public class VerificationService : IVerificationService
             static Exception? WorstFault(IEnumerable<KeyValuePair<RevocationScope, VerificationResult>> faults)
                 => faults.Select(entry => entry.Value).Aggregate((VerificationResult?)null, WorseFault)?.Fault;
 
+            // An unscoped record covers every delegator, so it is read once, not for each of them.
             async Task<bool> IsCoveredAsync(RevocationScope scope)
-                => IsGranted(scope) || await IsRevokedForGoodAsync([new(capability.Id, scope)], capability.ExpiresAt);
+                => IsGranted(scope) ||
+                   (isRevokedOnEveryLink ??= await IsRevokedForGoodAsync(
+                       [new(capability.Id, RevocationScope.Unscoped)], capability.ExpiresAt)) == true ||
+                   await IsRevokedForGoodAsync([new(capability.Id, scope)], capability.ExpiresAt);
 
             async Task<bool> AreCoveredAsync(IEnumerable<RevocationScope> scopes)
             {
@@ -3221,9 +3279,9 @@ public class VerificationService : IVerificationService
                             {
                                 var mayRevoke = await CheckControllersAsync(
                                     verificationMethod, link, VerificationRelationship.CapabilityDelegation,
-                                    search.RefusedControllers, search.UnreachableControllers);
+                                    search.Controllers);
                                 if (mayRevoke is null)
-                                    unknown ??= UnreachableController(link, search.UnreachableControllers!);
+                                    unknown ??= UnreachableController(link, search.Controllers!);
                                 if (mayRevoke != true)
                                     continue;
 
@@ -3252,14 +3310,14 @@ public class VerificationService : IVerificationService
                 }
             }
 
-            // The proofs that the searches did not reach or could not check, as far as they name the first
-            // granted chain, parent included: with a single record, a holder could drop the recorded signer's
+            // The proofs that the searches did not reach, could not check or could not read, as far as they name the
+            // first granted chain, parent included: with a single record, a holder could drop the recorded signer's
             // proof and present the leaf under a co-signer's. One whose own `expires` has passed is recorded
             // too (#176): a verifier with a slower clock, or a 6.x one sharing the store, still accepts it.
             async Task RecordCoSignersAsync(List<Capability> chain, Proof accepted)
             {
                 var (leaf, parent) = (chain[^1], chain[^2]);
-                var unreachable = new Dictionary<string, Exception>(StringComparer.Ordinal); // one more try for each
+                var controllers = new ControllerAnswers { Refused = live.Controllers!.Refused }; // one more try for the others
                 var failures = 0;
                 foreach (var proof in leaf.Proof!.DelegationProofs())
                 {
@@ -3274,7 +3332,7 @@ public class VerificationService : IVerificationService
                         link = await VerifySingleDelegationProofAsync(
                             leaf, proof, parent, requireParentAuthorization: true, applyCreatedCheck: false,
                             applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
-                            unreachableControllers: unreachable);
+                            controllers: controllers);
                     if (link!.IsValid)
                     {
                         grants.Add(new(chain[0].Id, scope, leaf.ExpiresAt));
@@ -3282,10 +3340,45 @@ public class VerificationService : IVerificationService
                     }
 
                     if (link.Outcome == VerificationOutcome.CouldNotVerify)
-                        all.MarkUnchecked(proof, link);
+                        (live.Unread.ContainsKey(proof) ? live : all).MarkUnchecked(proof, link);
+                    live.Unread.Remove(proof);
+                    all.Unread.Remove(proof);
                     if (!isKnown && ++failures == MaxChainCandidates)
                         return;
                 }
+            }
+
+            // The other proofs on a chain that cannot be read in this copy. If the signature verifies, the signer made
+            // the same statements in a form that may be readable, and the holder may have that copy. If it does not
+            // verify, these are not the signer's statements in any form.
+            async Task CheckUnreadAsync()
+            {
+                var checks = 0;
+                foreach (var search in all == live ? [live] : new[] { live, all })
+                    foreach (var (proof, failure) in search.Unread)
+                    {
+                        if (!RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope) ||
+                            search.Unchecked.ContainsKey(scope) || (search != live && live.Unread.ContainsKey(proof)))
+                            continue;
+
+                        var fault = new VerificationResult
+                        {
+                            Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure
+                        };
+                        if (++checks <= MaxChainCandidates)
+                        {
+                            var signature = await VerifySingleDelegationProofAsync(
+                                capability, proof, parentCapabilityOverride: null, requireParentAuthorization: false,
+                                applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
+                                signatureOnly: true);
+                            if (signature.Outcome == VerificationOutcome.CouldNotVerify)
+                                fault = signature;
+                            else if (!signature.IsValid)
+                                continue;
+                        }
+
+                        search.MarkUnchecked(scope, fault);
+                    }
             }
         }
         catch (Exception ex)
@@ -3301,6 +3394,25 @@ public class VerificationService : IVerificationService
                 "AuthorizeRevocationAsync failed closed for capability {CapabilityId}", capability.Id);
             return (grants, false);
         }
+    }
+
+    /// <summary><paramref name="capability"/> with <see cref="ProofSet.WithCompactPurposes"/>; the same instance when nothing changes.</summary>
+    private static Capability WithCompactPurposes(Capability capability)
+    {
+        var proofs = capability.Proof?.WithCompactPurposes();
+        if (ReferenceEquals(proofs, capability.Proof))
+            return capability;
+        var copy = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
+        copy.Proof = proofs;
+        return copy;
+    }
+
+    /// <summary>Delegators for one log entry. A holder can choose them, so their number and length are bounded.</summary>
+    private static string NamesForLog(IReadOnlyCollection<RevocationScope> scopes)
+    {
+        var names = string.Join(", ", scopes.Take(MaxChainCandidates).Select(scope =>
+            scope.Delegator is { Length: > MaxLoggedNameLength } name ? name[..MaxLoggedNameLength] + "…" : scope.Delegator));
+        return scopes.Count > MaxChainCandidates ? $"{names} and {scopes.Count - MaxChainCandidates} more" : names;
     }
 
     /// <summary>The scopes of the delegators whose proofs <paramref name="capability"/> carries, valid or not.</summary>

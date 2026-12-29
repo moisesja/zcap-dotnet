@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using ZcapLd.Core.Cryptography;
 
@@ -26,6 +27,7 @@ namespace ZcapLd.Core.Models;
 public sealed class ProofSet
 {
     private const string CapabilityDelegationPurpose = "capabilityDelegation";
+    private const string CapabilityDelegationIri = "https://w3id.org/security#capabilityDelegationMethod";
 
     private readonly Proof[] _values;
 
@@ -89,6 +91,30 @@ public sealed class ProofSet
     /// <summary>All proofs whose <c>proofPurpose</c> is <c>capabilityDelegation</c>.</summary>
     public IEnumerable<Proof> DelegationProofs() =>
         _values.Where(p => string.Equals(p.ProofPurpose, CapabilityDelegationPurpose, StringComparison.Ordinal));
+
+    /// <summary>
+    /// This set with <c>capabilityDelegation</c> on the proofs that write their purpose as the IRI that term stands
+    /// for; the same instance when there are none. RDFC signs the same statement either way, so a holder can respell a
+    /// co-signer's proof like this, and <see cref="DelegationProofs"/> then passes over it (#195). No supported context
+    /// defines a prefix or another term for the IRI. These proofs come last, so that they cannot use up a search limit
+    /// before the ones that verification follows.
+    /// </summary>
+    internal ProofSet WithCompactPurposes()
+    {
+        if (!_values.Any(IsRespelled))
+            return this;
+        return new ProofSet([.. _values.Where(p => !IsRespelled(p)), .. _values.Where(IsRespelled).Select(Compact)], isArrayForm: true);
+
+        static bool IsRespelled(Proof proof) => string.Equals(proof.ProofPurpose, CapabilityDelegationIri, StringComparison.Ordinal);
+
+        static Proof Compact(Proof proof)
+        {
+            var typeInfo = ZcapJsonOptions.TypeInfo<Proof>();
+            var copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToElement(proof, typeInfo), typeInfo)!;
+            copy.ProofPurpose = CapabilityDelegationPurpose;
+            return copy;
+        }
+    }
 
     /// <summary>The first <c>capabilityDelegation</c> proof, or null if none.</summary>
     public Proof? FirstDelegationProof() =>
