@@ -20,6 +20,14 @@ public interface IDidResolver
     /// </summary>
     /// <param name="didOrVerificationMethod">A DID or verification method URI (e.g. did:key:z...#z...)</param>
     /// <returns>A <see cref="ResolvedKey"/> containing the raw public key bytes and key type</returns>
+    /// <exception cref="Exceptions.CapabilityValidationException">
+    /// The argument can never resolve to a key: it is malformed, its DID method is not handled here, or the DID
+    /// document does not list it. The verifier denies the proof for good (<c>InvalidSignature</c> for an invoker,
+    /// <c>InvalidDelegation</c> for a delegator), so throw it, without an inner exception, only for a permanent
+    /// answer. Let any other failure (network, timeout, storage) propagate, or pass it as the inner exception:
+    /// the verifier then reports <c>CouldNotVerify</c>, which a caller may retry (#179). Check what your backend
+    /// reports: NetDid's did:webvh resolver returns <c>notFound</c> for an outage too.
+    /// </exception>
     Task<ResolvedKey> ResolvePublicKeyAsync(string didOrVerificationMethod);
 
     /// <summary>

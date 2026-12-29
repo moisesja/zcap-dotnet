@@ -86,8 +86,7 @@ public class DidKeyResolver : IDidResolver, IVerificationRelationshipResolver
 
             if (result.DidDocument == null || result.ResolutionMetadata.Error != null)
             {
-                throw new CapabilityValidationException(
-                    $"Failed to resolve did:key: {didOrVerificationMethod}");
+                throw ResolutionFailure(baseDid, result.ResolutionMetadata.Error);
             }
 
             var verificationMethods = result.DidDocument.VerificationMethod;
@@ -121,11 +120,7 @@ public class DidKeyResolver : IDidResolver, IVerificationRelationshipResolver
                     $"Verification method has no PublicKeyMultibase: {didOrVerificationMethod}");
             }
 
-            var decoded = Multibase.Decode(vm.PublicKeyMultibase);
-            var (codec, rawKey) = Multicodec.Decode(decoded);
-            var keyType = KeyTypeExtensions.FromMulticodec(codec);
-
-            return new ResolvedKey(rawKey, MapKeyType(keyType));
+            return DecodeKey(vm.PublicKeyMultibase);
         }
         catch (CapabilityValidationException)
         {
@@ -136,6 +131,36 @@ public class DidKeyResolver : IDidResolver, IVerificationRelationshipResolver
             throw new CapabilityValidationException(
                 $"Failed to decode did:key public key: {didOrVerificationMethod}", ex);
         }
+    }
+
+    /// <summary>
+    /// The exception for a did:key that NetDid did not resolve. NetDid reports a cryptographic library that does
+    /// not load as <c>internalError</c>. That says nothing about the key, so it is passed on as a fault, with an
+    /// inner exception, unless zcap never accepts the key type: then the answer is permanent. BLS is such a type,
+    /// some platforms lack its library, and any client can name a BLS key (#179).
+    /// </summary>
+    internal static CapabilityValidationException ResolutionFailure(string did, string? error)
+    {
+        var message = $"Failed to resolve did:key: {did}";
+        if (error != "internalError")
+            return new CapabilityValidationException(message);
+
+        try
+        {
+            DecodeKey(did["did:key:".Length..]);
+        }
+        catch (CapabilityValidationException unsupported)
+        {
+            return unsupported;
+        }
+
+        return new CapabilityValidationException(message, new InvalidOperationException("NetDid reported internalError."));
+    }
+
+    private static ResolvedKey DecodeKey(string publicKeyMultibase)
+    {
+        var (codec, rawKey) = Multicodec.Decode(Multibase.Decode(publicKeyMultibase));
+        return new ResolvedKey(rawKey, MapKeyType(KeyTypeExtensions.FromMulticodec(codec)));
     }
 
     /// <summary>

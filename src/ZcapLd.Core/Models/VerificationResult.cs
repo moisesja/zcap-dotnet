@@ -28,6 +28,19 @@ public sealed record VerificationResult
     /// </summary>
     public IReadOnlyList<CaveatGrant>? Caveats { get; init; }
 
+    /// <summary>
+    /// The exception behind a <see cref="VerificationOutcome.CouldNotVerify"/> that is not logged yet: one
+    /// failing proof of several may not decide the call, so the public boundary logs the fault that did
+    /// (#179) and clears this. Never visible to callers.
+    /// </summary>
+    internal Exception? Fault { get; init; }
+
+    /// <summary>
+    /// True when <see cref="Fault"/> is a failed key lookup. That comes before any cryptography, so asking again
+    /// for another chain that shares the link is cheap (#179). Cleared with <see cref="Fault"/>.
+    /// </summary>
+    internal bool KeyLookupFaulted { get; init; }
+
     /// <summary>The shared successful result.</summary>
     public static VerificationResult Valid { get; } = new() { Outcome = VerificationOutcome.Valid };
 

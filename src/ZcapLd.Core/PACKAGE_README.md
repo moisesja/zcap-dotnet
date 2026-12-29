@@ -9,6 +9,8 @@ Provide an `IDidSigner` and `IDidResolver`; no private-key store is installed by
 in a `CompositeDidResolver` (full prefixes such as `"did:web:"`): it routes key resolution
 and controller authorization to the adapter for the controller's method, so each adapter should
 also implement NetDid's `IVerificationRelationshipResolver`. Key-only adapters fail closed.
+Throw `CapabilityValidationException`, without an inner exception, only when a key can never resolve;
+let network and other failures propagate, so callers see `CouldNotVerify` and may retry.
 
 ```csharp
 var signing = new SigningService(didSigner, didResolver);

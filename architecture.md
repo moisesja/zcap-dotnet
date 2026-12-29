@@ -35,6 +35,14 @@ proof. `VerificationResult` carries an outcome and optional diagnostic; bool API
 return its `IsValid`. `CouldNotVerify` distinguishes infrastructure faults from
 provably invalid authority. Denials are logged at Debug; unexpected faults at Warning.
 
+A proof's key lookup is classified on its own (#179). A `CapabilityValidationException` without an
+inner exception, or an empty `verificationMethod`, means the key can never resolve: `InvalidSignature`
+for an invoker, `InvalidDelegation` for a delegator. Any other exception, or one that wraps another, is a
+fault: `CouldNotVerify`, logged at the level of the exception it wraps. The same exception from a root
+resolver, store or caveat handler is not reclassified. A failed lookup of a delegator's key is logged where the
+call's result is decided, so the lookups of a set of junk proofs cost at most one Warning, and none when another
+proof decides the call. A client can still cause that one Warning per request by naming a DID whose host is down.
+
 ## Services and extension points
 
 | Service | Responsibility |
@@ -43,7 +51,7 @@ provably invalid authority. Denials are logged at Debug; unexpected faults at Wa
 | `ISigningService` | Produce proofs with consumer-provided `IDidSigner`; self-verify signatures against the resolved public key. |
 | `IVerificationService` | Check proof/controller relationships, chains, target/action/expiry policy, freshness, revocation and replay. |
 | `IDidSigner` | Sign using application-owned keys (HSM/KMS/Key Vault). No default implementation. |
-| `IDidResolver` | Resolve key material; `DidKeyResolver` uses NetDid. `CompositeDidResolver` routes key and controller-relationship checks by DID method and fails closed for key-only adapters (#148). |
+| `IDidResolver` | Resolve key material; `DidKeyResolver` uses NetDid. `CompositeDidResolver` routes key and controller-relationship checks by DID method and fails closed for key-only adapters (#148). Its exceptions decide between a denial and a fault (#179). |
 | `IVerificationRelationshipResolver` | Authorize verification methods for the controller and proof purpose. |
 | `IRootCapabilityResolver` | Resolve root trust anchors referenced by ID. Explicit-root overloads are also available. |
 | `IRevocationService` / `IRevocationStore` | Record/check verifier-owned revocation state. In-memory implementations are for local development. |
@@ -305,7 +313,12 @@ submitted to the verifier for the invocation target and stored until the capabil
   before `#`). A verifier looks each link up under the delegator of the proof it has just
   verified. The signed revocation path records the delegator of the proof the accepted
   chain followed, plus every co-signer whose proof names the same chain and verifies, so a
-  proof set cannot be revived by dropping the recorded signer's proof.
+  proof set cannot be revived by dropping the recorded signer's proof. A co-signer whose key
+  lookup raises `OperationCanceledException`, as an `HttpClient` timeout does, fails the
+  revocation, which can be retried. One whose lookup fails in another way, a
+  `TimeoutException` or a wrapped timeout included, is left out of the record and logged as a
+  Warning, unless another of their proofs verifies. A copy carrying only the omitted proof
+  stays usable until it is revoked too.
 - `Root`: a root capability, authorized through the trust boundary (#155).
 - `Unscoped`: applies to the id on every link. Only migrated 5.x records and operator
   writes through `IRevocationService.RevokeAsync` are unscoped; the signed path never
@@ -358,8 +371,18 @@ the chain walk tries at most 16 chains, this path keeps at most 16 ancestor rout
 level, and past either bound verification fails closed. The same independence holds
 through revocation: a co-signed ancestor yields one route per co-signer, each route is
 checked against its own links only, and the first unrevoked route is accepted, as the
-chain walk accepts the first unrevoked chain. Root resolvers
-return null for unknown ids rather than throwing, because
+chain walk accepts the first unrevoked chain.
+
+When no candidate is accepted, both paths report a revocation first, then a fault, then the last failure
+(#179): a failed key lookup never hides a revocation that another candidate established, and a broken proof
+never hides that a retry may succeed. A key lookup that fails is not remembered, so another chain through the
+same link asks again. The standalone proof check stops after 16 key lookups that raise
+`OperationCanceledException`, as an `HttpClient` timeout does. A chain beyond a limit is never tried, so a
+revocation found before it is reported even if that chain would verify; only a standalone check that kept 16
+of an ancestor's routes, all revoked, reports `InvalidDelegation`. This covers key lookups: a root resolver
+or a revocation store that throws can still refuse the call.
+
+Root resolvers return null for unknown ids rather than throwing, because
 revocation looks up the revoked id and a fault fails the revocation closed.
 
 ## Concurrency and limits

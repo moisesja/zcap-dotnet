@@ -21,7 +21,12 @@ public enum VerificationOutcome
     /// </summary>
     MalformedCapability,
 
-    /// <summary>A proof signature did not verify, or the resolved key type did not match the proof's suite.</summary>
+    /// <summary>
+    /// A proof signature did not verify, its type names no supported suite, or the resolved key type did not
+    /// match that suite. Also an invocation whose <c>verificationMethod</c> can never resolve to a key: it is
+    /// empty or malformed, is not in the DID document, or has a DID method no resolver handles (#179). Such a
+    /// request fails again when retried. A delegator's key like that is <see cref="InvalidDelegation"/>.
+    /// </summary>
     InvalidSignature,
 
     /// <summary>
@@ -88,8 +93,9 @@ public enum VerificationOutcome
 
     /// <summary>
     /// Verification could not be completed because of a configuration, transient, or infrastructure
-    /// fault (e.g. a missing canonicalizer/crypto-suite registration, a DID-resolution error, or an
-    /// unobtainable root capability). Distinct from an invalid capability: the request was neither
+    /// fault (e.g. a missing canonicalizer/crypto-suite registration, a DID resolver that failed rather than
+    /// answered, or an unobtainable root capability). A key that can never resolve is a denial instead (see
+    /// <see cref="InvalidSignature"/> and <see cref="Services.IDidResolver"/>). Distinct from an invalid capability: the request was neither
     /// proven valid nor proven invalid. Still denied (fail-closed); the cause is logged (Issue #64).
     /// </summary>
     CouldNotVerify,

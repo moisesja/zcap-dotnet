@@ -452,7 +452,8 @@ public class CompositeDidResolverTests
 
         var result = await verifier.VerifyInvocationDetailedAsync(await InvokeAsync(root, "did:example:eve"), root);
 
-        result.IsValid.Should().BeFalse();
+        result.Outcome.Should().Be(VerificationOutcome.InvalidSignature, "a retry cannot succeed (#179)");
+        result.Message.Should().Contain("No IDidResolver registered", "the operator may have forgotten one");
         logger.Entries.Should().NotContain(e => e.Level == LogLevel.Warning);
         logger.Entries.Should().Contain(e => e.Level == LogLevel.Debug);
     }

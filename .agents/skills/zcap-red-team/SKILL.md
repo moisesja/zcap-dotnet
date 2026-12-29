@@ -63,6 +63,10 @@ decide.
 **Faults**
 - A resolver, store or handler that throws, times out or returns something unrelated. Expect a denial, and a fault for
   one controller must not stop the check of the next.
+- Faults in a proof set: on a link that two valid chains share, failing once and then working; beside a revoked
+  chain; in more proofs than the search limit; and a quiet one in front of one that deserves a Warning. Count the
+  lookups and the Warnings that one call costs.
+- A resolver that wraps its failure, or reports it as metadata (`internalError`), beside one that throws it.
 
 Ask of every "exceptions are handled" claim which ones are exempt and whether production can raise them.
 

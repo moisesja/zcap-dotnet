@@ -75,6 +75,10 @@ revocation and nonce replay checks apply. Invocation `created` must be parseable
 within the nonce window, and no more than the configured skew in the future.
 Delegation proofs are durable and have no lower freshness bound.
 
+The spec does not define outcomes for a key that cannot be resolved. This library denies a proof
+whose key can never resolve and reports a resolver failure as `CouldNotVerify` (#179), for invokers
+(`InvokerKeyOutcomeTests`) and delegators (`DelegatorKeyOutcomeTests`).
+
 Evidence: `DataIntegrityInvocationTests`, `DelegatedInvocationComplianceTests`,
 `VerificationServiceFreshnessTests`, `VerificationServiceReplayTests` and interop
 checks 7–12. HTTP-signature transport is not implemented by this library and not planned (#119, closed as won't fix).
