@@ -251,7 +251,7 @@ public class VerificationService : IVerificationService
         if (result.Fault is { } fault)
         {
             LogFailedClosed(fault, "{Operation} failed closed for {SubjectId}", operation, id ?? "(null)");
-            return result with { Fault = null };
+            return result with { Fault = null, KeyLookupFaulted = false };
         }
 
         if (!result.IsValid && result.Outcome != VerificationOutcome.CouldNotVerify)
@@ -408,8 +408,9 @@ public class VerificationService : IVerificationService
 
                 if (routeRevoked is not null)
                 {
-                    // Every enumerated route is revoked. When the enumeration was cut at the candidate bound
-                    // the status is not fully known, which fails closed without claiming more; otherwise a
+                    // Every enumerated route is revoked. When the enumeration was cut at the bound on routes
+                    // the status is not fully known, which fails closed without claiming more; otherwise, also
+                    // when lookups that timed out ended the enumeration (a fault ranks below a revocation), a
                     // revocation found on a verified route is reported over any other candidate's failure,
                     // so a junk proof in the set cannot mask it in the outcome.
                     if (truncated)
@@ -503,7 +504,7 @@ public class VerificationService : IVerificationService
             {
                 // The resolver failed instead of answering (#179). No caller token reaches it, so an
                 // OperationCanceledException is its own timeout, and a fault of this proof only.
-                return LinkFault(ex);
+                return LinkFault(ex) with { KeyLookupFaulted = true };
             }
 
             // Bind the suite (chosen from the proof's type) to the resolved key's type (Issue #68);
@@ -1369,9 +1370,10 @@ public class VerificationService : IVerificationService
                         linkResult = await VerifySingleDelegationProofAsync(
                             child, linkProof, parent, requireParentAuthorization: true,
                             applyCreatedCheck: applyCreatedCheck, applyCaveatPolicy: applyCaveatPolicy);
-                        // A fault says nothing about the link, so another candidate that shares it asks again
-                        // (#179). Each candidate stops at its first fault, so MaxChainCandidates bounds them.
-                        if (linkResult.Fault is null)
+                        // A failed key lookup says nothing about the link, so another candidate that shares it
+                        // asks again (#179). Each candidate stops at its first fault, so MaxChainCandidates bounds
+                        // the lookups. A later fault is memoized: asking again would repeat the signature check.
+                        if (!linkResult.KeyLookupFaulted)
                             search.Links[linkKey] = linkResult;
                     }
                 }
@@ -1519,8 +1521,10 @@ public class VerificationService : IVerificationService
     /// (one per proof when every link has a single proof), at most <see cref="MaxChainCandidates"/> of
     /// them. Returns the first chain that verifies. Otherwise a chain found revoked decides, then a fault,
     /// since a retry may succeed (#179), then the limit or the last candidate's failure, so neither a failed
-    /// key lookup nor the order of the proofs hides a revocation. A fault while a chain is built (a root
-    /// resolver that throws) still ends the search. When the last candidate could not be built its exception is
+    /// key lookup nor the order of the proofs hides a revocation, even if a chain beyond the limit might verify.
+    /// A root resolver that throws while a chain is built still ends the search, unless it throws a
+    /// <see cref="CapabilityValidationException"/>, which fails that candidate only.
+    /// When the last candidate could not be built its exception is
     /// rethrown, so a malformed single chain fails closed exactly as it did before proof sets were searched. <paramref name="accept"/>, when given, must
     /// also hold for a verified chain (revocation: the revoker controls one of its links).
     /// </summary>
@@ -2399,9 +2403,11 @@ public class VerificationService : IVerificationService
     }
 
     /// <summary>
-    /// Counts the key lookups that timed out during one standalone proof check. A timeout is a fault of one proof
-    /// only (#179), but each costs a full wait, so the check tries no further proof after
-    /// <see cref="MaxChainCandidates"/> of them, the most the chain search can meet.
+    /// Counts the key lookups of one standalone proof check that raised <see cref="OperationCanceledException"/>,
+    /// as an <see cref="HttpClient"/> timeout does. That is a fault of one proof only (#179), but each costs a full
+    /// wait, so the check tries no further proof after <see cref="MaxChainCandidates"/> of them, the most the chain
+    /// search can meet. Other faults, a <see cref="TimeoutException"/> or a wrapped timeout included, are not
+    /// counted, because a valid proof behind any number of them has always been accepted.
     /// </summary>
     private sealed class LookupTimeouts
     {
@@ -2870,14 +2876,15 @@ public class VerificationService : IVerificationService
             if (verified.IsValid)
                 scopes.Add(scope);
             else if (verified.Fault is OperationCanceledException)
-                ExceptionDispatchInfo.Throw(verified.Fault); // a timed-out lookup fails the revocation closed; retry it
+                ExceptionDispatchInfo.Throw(verified.Fault); // fails the revocation closed; it can be retried
             else if (verified.Fault is not null)
                 fault = WorseFault(fault, verified);
         }
 
-        // One entry for the call, however many proofs failed: a junk proof is not worth a Warning each.
+        // One entry for the call, however many proofs failed. Always a Warning, even for a parse error: the revoker is
+        // authorized by now, and a copy with only the omitted co-signer's proof stays usable.
         if (fault?.Fault is { } cause)
-            LogFailedClosed(cause, "The revocation of {CapabilityId} omits a co-signer whose proof could not be checked", leaf.Id);
+            _logger.LogWarning(cause, "The revocation of {CapabilityId} omits a co-signer whose proof could not be checked", leaf.Id);
 
         return new RevocationGrant(rootId, scopes);
     }

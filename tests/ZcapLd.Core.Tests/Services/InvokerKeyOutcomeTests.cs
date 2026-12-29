@@ -179,6 +179,21 @@ public class InvokerKeyOutcomeTests
         (await invoke(verifier)).Outcome.Should().Be(VerificationOutcome.Valid);
     }
 
+    [Theory]
+    [InlineData(KeyType.Ed25519, "internalError", true)]
+    [InlineData(KeyType.P256, "internalError", true)]
+    [InlineData(KeyType.Ed25519, "invalidDid", false)]
+    [InlineData(KeyType.Bls12381G1, "internalError", false)]
+    [InlineData(KeyType.Bls12381G2, "internalError", false)]
+    public void ResolutionFailure_IsAFaultOnlyForAKeyTypeZcapAccepts(KeyType keyType, string error, bool fault)
+    {
+        // A platform without the BLS library (Windows on Arm) reports internalError for every BLS did:key. Any client
+        // can name one and no retry helps. NetDid loads that library itself, so the metadata is given here.
+        var failure = DidKeyResolver.ResolutionFailure(DidKey(keyType), error);
+
+        (failure.InnerException is not null).Should().Be(fault);
+    }
+
     /// <summary>Derives the X25519 key of a did:key document <see cref="LoadedFor"/> times, then fails to load.</summary>
     private sealed class UnloadableKeyGenerator : IKeyGenerator
     {

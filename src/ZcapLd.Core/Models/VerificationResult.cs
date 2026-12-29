@@ -35,6 +35,12 @@ public sealed record VerificationResult
     /// </summary>
     internal Exception? Fault { get; init; }
 
+    /// <summary>
+    /// True when <see cref="Fault"/> is a failed key lookup. That comes before any cryptography, so asking again
+    /// for another chain that shares the link is cheap (#179). Cleared with <see cref="Fault"/>.
+    /// </summary>
+    internal bool KeyLookupFaulted { get; init; }
+
     /// <summary>The shared successful result.</summary>
     public static VerificationResult Valid { get; } = new() { Outcome = VerificationOutcome.Valid };
 

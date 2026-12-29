@@ -56,9 +56,9 @@ and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling tha
   resolver wrapped in `CapabilityValidationException` returned `InvalidDelegation`, and a network failure
   returned `CouldNotVerify` without logging anything. Both now return `CouldNotVerify` and are logged once per
   call, however many proofs fail, as a Warning unless the cause is a parse error. When no proof in a set
-  verifies, `Revoked` is reported first, then `CouldNotVerify`, then the last failure, where the order of the proofs used to decide. And a lookup that
-  times out no longer refuses a valid proof beside it in `VerifyCapabilityProofAsync`, which stops after 16 of
-  them.
+  verifies, `Revoked` is reported first, then `CouldNotVerify`, then the last failure, where the order of the
+  proofs used to decide. And a lookup that times out with `OperationCanceledException` no longer refuses a
+  valid proof beside it in `VerifyCapabilityProofAsync`, which stops after 16 of them.
 - `NetCrypto` 1.7.1 → 2.0.0, `DataProofsDotnet.Core`/`Rdfc`/`Legacy` 2.0.0 → 3.0.0,
   `NetDid.Core`/`Method.Key` 4.0.0 → 5.0.0 and `NetCid` 1.6.0 → 1.7.0. The upgrade needs no change
   to zcap's own API or code, and zcap verifies no BBS or BLS signatures, which is what NetCrypto 1.8.0 and 1.9.x fixed. A

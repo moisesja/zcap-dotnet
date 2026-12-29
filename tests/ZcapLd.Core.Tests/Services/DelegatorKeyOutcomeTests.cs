@@ -41,18 +41,20 @@ public class DelegatorKeyOutcomeTests
     /// <param name="signedCopy">For an invocation, the copy to sign when the signer refuses <paramref name="capability"/>;
     /// it is swapped in afterwards. The chain is refused before the invoker's signature is checked.</param>
     private async Task<VerificationResult> VerifyAsync(
-        Entry entry, Capability capability, string holder, Capability? signedCopy = null)
+        Entry entry, Capability capability, string holder, Capability? signedCopy = null,
+        VerificationService? verifier = null)
     {
+        verifier ??= _verifier;
         switch (entry)
         {
-            case Entry.Chain: return await _verifier.VerifyCapabilityChainDetailedAsync(capability);
-            case Entry.StandaloneProof: return await _verifier.VerifyCapabilityProofDetailedAsync(capability);
+            case Entry.Chain: return await verifier.VerifyCapabilityChainDetailedAsync(capability);
+            case Entry.StandaloneProof: return await verifier.VerifyCapabilityProofDetailedAsync(capability);
             default:
                 var document = await _signing.SignCapabilityInvocationAsync(
                     InvocationCapability.FromCapability(signedCopy ?? capability), "read", capability.InvocationTarget, holder);
                 if (signedCopy is not null)
                     document["proof"]!["capability"] = JsonNode.Parse(CapabilityJson.Serialize(capability));
-                return await _verifier.VerifyCapabilityInvocationDetailedAsync(document, "read", capability.InvocationTarget);
+                return await verifier.VerifyCapabilityInvocationDetailedAsync(document, "read", capability.InvocationTarget);
         }
     }
 
@@ -301,6 +303,7 @@ public class DelegatorKeyOutcomeTests
     [InlineData("network", "network")]
     [InlineData("wrapped network", "wrapped network")]
     [InlineData("network", "parse error")]
+    [InlineData("parse error", "parse error")]
     public async Task Revoke_CoSignerLookupsFail_WarnsOnceThatTheRecordOmitsThem(string fault, string junkFault)
     {
         // A lookup that fails, unlike one that times out, leaves the co-signer out of the record, so the operator
@@ -444,6 +447,39 @@ public class DelegatorKeyOutcomeTests
         FailOnce();
         await RevokeAsync(coSigned, first);
         Warnings.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(Entry.Chain)]
+    [InlineData(Entry.Invocation)]
+    public async Task FaultAfterTheSignatureCheck_IsNotRepeatedForEveryChainThroughTheLink(Entry entry)
+    {
+        // The repeats of one proof name 16 chains through one link; its signature must be checked once.
+        var (parent, alice, _, _, _, middle) = await CoSignedAsync();
+        var holder = _dids.GenerateDidKey();
+        var repeated = With(parent, Enumerable.Repeat(alice, VerificationService.MaxChainCandidates).ToArray());
+        var child = await DelegateAsync(repeated, holder, middle);
+        var relationships = new ThrowingRelationshipResolver();
+        var verifier = new VerificationService(_resolver, _revocations, _nonces, nonceWindow: null, logger: _log,
+            relationshipResolver: relationships, rootResolver: _roots);
+
+        (await VerifyAsync(entry, child, holder, verifier: verifier)).Outcome.Should().Be(VerificationOutcome.CouldNotVerify);
+
+        relationships.Calls.Should().Be(1);
+        Warnings.Should().ContainSingle();
+    }
+
+    private sealed class ThrowingRelationshipResolver : NetDid.Core.Resolution.IVerificationRelationshipResolver
+    {
+        public int Calls { get; private set; }
+
+        public Task<NetDid.Core.Resolution.VerificationRelationshipAuthorizationResult> IsAuthorizedForRelationshipAsync(
+            string controllerDid, string verificationMethod, NetDid.Core.Model.VerificationRelationship relationship,
+            CancellationToken ct = default)
+        {
+            Calls++;
+            throw new HttpRequestException("host unreachable");
+        }
     }
 
     [Fact]
