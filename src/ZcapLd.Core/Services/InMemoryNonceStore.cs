@@ -29,12 +29,7 @@ public sealed class InMemoryNonceStore : INonceStore
         // Check if an existing entry has expired; if so, evict it before the TryAdd
         if (_nonces.TryGetValue(nonce, out var existingExpiry))
         {
-            if (existingExpiry.HasValue && existingExpiry.Value <= now)
-            {
-                // Expired — remove and allow re-use
-                _nonces.TryRemove(nonce, out _);
-            }
-            else
+            if (!TryEvict(nonce, existingExpiry, now))
             {
                 // Still valid — this is a replay
                 return Task.FromResult(true);
@@ -59,10 +54,21 @@ public sealed class InMemoryNonceStore : INonceStore
     {
         foreach (var kvp in _nonces)
         {
-            if (kvp.Value.HasValue && kvp.Value.Value <= now)
-            {
-                _nonces.TryRemove(kvp.Key, out _);
-            }
+            TryEvict(kvp.Key, kvp.Value, now);
         }
+    }
+
+    /// <summary>
+    /// Returns false when an entry with <paramref name="expiry"/> is still needed. Otherwise removes it, and
+    /// only it: another caller may have used the nonce again since the entry was read, and removing by key
+    /// alone would delete that live entry and let the nonce be used twice.
+    /// </summary>
+    private bool TryEvict(string nonce, DateTime? expiry, DateTime now)
+    {
+        if (expiry is null || expiry.Value > now)
+            return false;
+
+        _nonces.TryRemove(KeyValuePair.Create(nonce, expiry));
+        return true;
     }
 }

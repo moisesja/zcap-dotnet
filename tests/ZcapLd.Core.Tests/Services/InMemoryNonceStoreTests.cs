@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Xunit;
 using ZcapLd.Core.Services;
+using ZcapLd.Core.Tests.Helpers;
 
 namespace ZcapLd.Core.Tests.Services;
 
@@ -111,6 +112,47 @@ public class InMemoryNonceStoreTests
         // Exactly one should be false (first to claim), rest should be true (replays)
         results.Count(r => r == false).Should().Be(1, "only one concurrent caller should succeed");
         results.Count(r => r == true).Should().Be(9, "all others should be flagged as replays");
+    }
+
+    [Theory(DisplayName = "An ended entry can be used again by one caller only, also while a purge runs")]
+    [InlineData(1)]
+    [InlineData(100)]
+    public async Task TryMarkAsUsed_ConcurrentReuseOfEndedNonce_OnlyOneSucceeds(int endedPerRound)
+    {
+        // Every caller reads the same ended entry. One of them replaces it, and the others must not remove
+        // the replacement. With 100 entries, the writes of each round also start a purge.
+        var clock = new AdjustableTimeProvider();
+        var store = new InMemoryNonceStore(clock);
+        const int callers = 4;
+        const int rounds = 20_000;
+        var usedTwice = 0;
+        var ids = Enumerable.Range(0, endedPerRound).Select(i => $"nonce-{i}").ToArray();
+        var fresh = new int[endedPerRound];
+        var now = DateTime.UtcNow;
+        using var barrier = new Barrier(callers, _ =>
+        {
+            // Between rounds: count, then let every entry end.
+            usedTwice += fresh.Count(count => count > 1);
+            Array.Clear(fresh);
+            now = now.AddMinutes(1);
+            clock.Fixed = now;
+        });
+        await Task.WhenAll(Enumerable.Range(0, callers).Select(_ => Task.Factory.StartNew(() =>
+        {
+            for (var round = 0; round < rounds / endedPerRound; round++)
+            {
+                barrier.SignalAndWait();
+                for (var i = 0; i < ids.Length; i++)
+                {
+                    if (!store.TryMarkAsUsedAsync(ids[i], now.AddSeconds(30)).GetAwaiter().GetResult())
+                        Interlocked.Increment(ref fresh[i]);
+                }
+            }
+
+            barrier.SignalAndWait();
+        }, TaskCreationOptions.LongRunning)));
+
+        usedTwice.Should().Be(0, "two callers must never both be told that a nonce is fresh");
     }
 
     /// <summary>

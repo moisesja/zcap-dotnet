@@ -56,18 +56,19 @@ public class VerificationService : IVerificationService
         "or the proof's own expires has passed or is unparseable.";
 
     /// <summary>
-    /// Default window during which invocation nonces are tracked for replay protection. Also serves as
-    /// the upper staleness bound for <c>proof.created</c> freshness checking (Issue #71): widening this
-    /// window extends BOTH the replay window and the acceptable signing age, so an invocation signed up
-    /// to this long ago is accepted. Configurable per instance via the <c>nonceWindow</c> constructor
-    /// parameter.
+    /// Default age up to which a signed invocation or revocation request is accepted, counted from its
+    /// <c>proof.created</c> (Issue #71). Its nonce is kept for longer than that: see
+    /// <see cref="INonceStore.TryMarkAsUsedAsync"/>. Configurable per instance via the <c>nonceWindow</c>
+    /// constructor parameter. Verifiers that share a nonce store must use the same value.
     /// </summary>
     public static readonly TimeSpan DefaultNonceWindow = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Default tolerance for a signed proof's <c>created</c> time being in the future (clock skew between
     /// signer and verifier) before it is rejected as not-yet-valid (Issue #71). Configurable per instance
-    /// via the <c>freshnessClockSkew</c> constructor parameter.
+    /// via the <c>freshnessClockSkew</c> constructor parameter. The verifier also keeps a nonce for this
+    /// much longer than it needs to, or for the configured tolerance when that is larger, so the clocks of
+    /// verifiers and of a shared nonce store may differ by as much.
     /// </summary>
     public static readonly TimeSpan DefaultFreshnessClockSkew = TimeSpan.FromMinutes(1);
 
@@ -854,8 +855,7 @@ public class VerificationService : IVerificationService
             // instant before accepting the invocation.
             var createdUtc = GetFreshProofCreatedUtc(proof);
             if (createdUtc is null)
-                return VerificationResult.Fail(VerificationOutcome.StaleProof,
-                    StaleInvocationProofMessage);
+                return VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
 
             // 3. The invocation parameters live ONLY in the proof (Path A).
             var proofCapability = proof.Capability;
@@ -961,9 +961,8 @@ public class VerificationService : IVerificationService
 
             // 11. Replay protection keyed on the application document id (the spec's invocation id /
             // nonce), a normalized IRI (before step 1a) that the signature binds to this document (step 10).
-            if (await _nonceStore.TryMarkAsUsedAsync(nonce, DateTime.UtcNow.Add(_nonceWindow)))
-                return VerificationResult.Fail(VerificationOutcome.Replayed,
-                    "Invocation nonce has already been used within the replay window.");
+            if (await UseInvocationNonceAsync(nonce, createdUtc.Value) is { } nonceFailure)
+                return nonceFailure;
 
             // 12. Caveat handlers run last, so a replayed or otherwise invalid invocation never reaches them.
             if (caveatGrants.Count > 0 &&
@@ -1050,8 +1049,7 @@ public class VerificationService : IVerificationService
             // expensive signature/authorization work.
             var invocationCreatedUtc = GetFreshProofCreatedUtc(invocation.Proof);
             if (invocationCreatedUtc is null)
-                return VerificationResult.Fail(VerificationOutcome.StaleProof,
-                    StaleInvocationProofMessage);
+                return VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
 
             // 2b. The invocation MUST reference the capability being verified, in the spec-defined
             // shape (Issue #51): a root invocation carries the root zcap id STRING; a delegated DI
@@ -1129,10 +1127,8 @@ public class VerificationService : IVerificationService
                 return expiredMeanwhile;
 
             // 8. Replay protection: reject if this invocation nonce has been seen before
-            var nonceExpiry = DateTime.UtcNow.Add(_nonceWindow);
-            if (await _nonceStore.TryMarkAsUsedAsync(invocation.Id, nonceExpiry))
-                return VerificationResult.Fail(VerificationOutcome.Replayed,
-                    "Invocation nonce has already been used within the replay window.");
+            if (await UseInvocationNonceAsync(invocation.Id, invocationCreatedUtc.Value) is { } nonceFailure)
+                return nonceFailure;
 
             // 9. Caveat handlers run last, so a replayed or otherwise invalid invocation never reaches them.
             if (caveatGrants.Count > 0 &&
@@ -1156,28 +1152,64 @@ public class VerificationService : IVerificationService
 
     /// <summary>
     /// Validates a signed invocation/revocation proof's <c>created</c> freshness (Issue #71): it must be
-    /// present and parseable, not future-dated beyond <see cref="_freshnessClockSkew"/>, and no older than
-    /// <see cref="_nonceWindow"/>. Reusing the nonce window as the staleness bound gives the invariant
-    /// "anything still evictable from the nonce store is already too stale to pass freshness," so replay is
-    /// bounded even after the nonce entry evicts (or when replay protection is the no-op opt-out). The
-    /// proof's own <c>expires</c>, when present, must be parseable and not have passed (#176). Returns
-    /// the parsed UTC instant on success; <c>null</c> means the caller must fail closed.
+    /// present and parseable, and pass <see cref="IsFresh"/>. This bounds replay even when replay protection
+    /// is the no-op opt-out. The proof's own <c>expires</c>, when present, must be parseable and not have passed
+    /// (#176). Returns the parsed UTC instant on success; <c>null</c> means the caller must fail closed.
+    /// <para>
+    /// An answer is only as good as the moment it was given. Lookups follow it, so a caller checks the same
+    /// instant again with <see cref="IsFresh"/> before it relies on the nonce store.
+    /// </para>
     /// </summary>
     private DateTime? GetFreshProofCreatedUtc(Proof proof)
+        => proof.CreatedAt is { } createdUtc && IsFresh(createdUtc) && ReadProofExpiry(proof) == ProofExpiry.NotPassed
+            ? createdUtc
+            : null;
+
+    /// <summary>
+    /// True while <paramref name="createdUtc"/> is not future-dated beyond <see cref="_freshnessClockSkew"/>
+    /// and no older than <see cref="_nonceWindow"/>, both ends included.
+    /// </summary>
+    private bool IsFresh(DateTime createdUtc)
     {
-        var createdAt = proof.CreatedAt; // ZcapTimestamps.ParseOrNull(Created); null if missing/unparseable
-        if (createdAt is null)
-            return null;
-
         var nowUtc = DateTime.UtcNow;
-        if (createdAt.Value > nowUtc + _freshnessClockSkew)
-            return null; // future-dated beyond clock skew
-        if (nowUtc - createdAt.Value > _nonceWindow)
-            return null; // older than the replay window
-        if (ReadProofExpiry(proof) is ProofExpiry.Passed or ProofExpiry.Malformed)
-            return null; // the signer limited this proof to an earlier time
+        return createdUtc <= nowUtc + _freshnessClockSkew && nowUtc - createdUtc <= _nonceWindow;
+    }
 
-        return createdAt;
+    /// <summary>
+    /// When the nonce store may forget a request signed at <paramref name="createdUtc"/>. SECURITY (replay,
+    /// GHSA-hphw-92vh-mr52): <see cref="IsFresh"/> accepts the request up to and including
+    /// <c>createdUtc + _nonceWindow</c>, and <c>createdUtc</c> may lie ahead of this clock, so an entry that
+    /// ends one window after the time of use can end first. This is always later than that instant, by at
+    /// least the margin. The margin covers verifiers and nonce stores whose clocks differ, so a tolerance
+    /// configured below the default, which only limits what a client may send, does not shrink it.
+    /// </summary>
+    private DateTime GetNonceEntryEnd(DateTime createdUtc)
+    {
+        var nowUtc = DateTime.UtcNow;
+        var margin = _freshnessClockSkew > DefaultFreshnessClockSkew ? _freshnessClockSkew : DefaultFreshnessClockSkew;
+        return (createdUtc > nowUtc ? createdUtc : nowUtc) + _nonceWindow + margin;
+    }
+
+    /// <summary>
+    /// Uses up an invocation's nonce as the last check before the caveat handlers. Returns null when this
+    /// call used it, else why the invocation is refused.
+    /// <para>
+    /// The date is read again on both sides of the store call. Before it, because the lookups may have been
+    /// slow, and an invocation that has gone stale is reported as such and leaves no entry. After it,
+    /// because "not used" counts only while the date is accepted: a store that answers late may already have
+    /// forgotten the invocation.
+    /// </para>
+    /// </summary>
+    private async Task<VerificationResult?> UseInvocationNonceAsync(string nonce, DateTime createdUtc)
+    {
+        if (!IsFresh(createdUtc))
+            return VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
+        if (await _nonceStore.TryMarkAsUsedAsync(nonce, GetNonceEntryEnd(createdUtc)))
+            return VerificationResult.Fail(VerificationOutcome.Replayed,
+                "Invocation nonce has already been used within the replay window.");
+        return IsFresh(createdUtc)
+            ? null
+            : VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
     }
 
     /// <summary>What a proof's own <c>expires</c> says at the verifier's current time.</summary>
@@ -3087,7 +3119,7 @@ public class VerificationService : IVerificationService
             // Freshness (Issue #71): same created-window gate as the invocation path, so a captured
             // signed revocation cannot be replayed after its nonce entry evicts. The request's own
             // `expires` is enforced too (#176): only the revoker can have set it, and can sign again.
-            if (GetFreshProofCreatedUtc(proof) is null)
+            if (GetFreshProofCreatedUtc(proof) is not { } createdUtc)
                 return false;
             if (signedRevocation.CapabilityAction != Invocation.RevokeAction)
                 return false;
@@ -3123,6 +3155,11 @@ public class VerificationService : IVerificationService
             if (grants.Count == 0)
                 return false;
 
+            // The lookups may have been slow. The write comes before the nonce, so only the date keeps a
+            // request that is no longer accepted from writing: read it again.
+            if (!IsFresh(createdUtc))
+                return false;
+
             // Record the revocation durably BEFORE consuming the replay nonce. If the store write
             // throws, control passes to the fail-closed catch with the nonce still unconsumed, so a
             // legitimate retry with the same signed request is not mistaken for a replay when nothing
@@ -3147,9 +3184,9 @@ public class VerificationService : IVerificationService
             }
 
             // Replay protection (nonce = request id): consumed only after the durable write
-            // succeeded. A replayed id still returns false here, without undoing what it wrote.
-            var nonceExpiry = DateTime.UtcNow.Add(_nonceWindow);
-            if (await _nonceStore.TryMarkAsUsedAsync(signedRevocation.Id, nonceExpiry))
+            // succeeded. A replayed id still returns false here, without undoing what it wrote. The date
+            // is not read again: the record exists, so a slow write must not be reported as a failure.
+            if (await _nonceStore.TryMarkAsUsedAsync(signedRevocation.Id, GetNonceEntryEnd(createdUtc)))
                 return false;
 
             return true;

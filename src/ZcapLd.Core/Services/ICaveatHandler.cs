@@ -24,7 +24,7 @@ namespace ZcapLd.Core.Services;
 /// <see cref="CaveatEnforcementContext.InvocationId"/>: the invoker chooses it, and once the nonce
 /// store forgets it the same id can return with a different action. The verifier's replay check
 /// already lets each invocation reach the handlers at most once while the shared nonce store retains
-/// its nonce; keep entries for at least the nonce window. The nonce is consumed before handlers run,
+/// its nonce; keep each entry until the end the verifier asks for. The nonce is consumed before handlers run,
 /// so a client retries a denied invocation with a new invocation id. On the envelope path the resource
 /// must perform exactly the signed <see cref="CaveatEnforcementContext.CapabilityAction"/> and
 /// <see cref="CaveatEnforcementContext.InvocationTarget"/>; the Data Integrity form pins both to the
