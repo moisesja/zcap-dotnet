@@ -117,7 +117,7 @@ public class InMemoryNonceStoreTests
     [Theory(DisplayName = "An ended entry can be used again by one caller only, also while a purge removes ended entries")]
     [InlineData(false)]
     [InlineData(true)]
-    public void TryMarkAsUsed_ConcurrentReuseOfEndedNonce_OnlyOneSucceeds(bool purge)
+    public async Task TryMarkAsUsed_ConcurrentReuseOfEndedNonce_OnlyOneSucceeds(bool purge)
     {
         // Every caller reads the same ended entries. One replaces each of them, and neither the others nor a
         // purge may remove the replacement. A round of 100 writes starts one purge. With an offset of 50 it
@@ -128,7 +128,7 @@ public class InMemoryNonceStoreTests
         var clock = new AdjustableTimeProvider();
         var store = new InMemoryNonceStore(clock);
         for (var i = 0; purge && i < 50; i++)
-            store.TryMarkAsUsedAsync($"offset-{i}").GetAwaiter().GetResult();
+            await store.TryMarkAsUsedAsync($"offset-{i}");
         var ids = Enumerable.Range(0, perRound).Select(i => $"nonce-{i}").ToArray();
         var fresh = new int[perRound];
         var usedTwice = 0;
