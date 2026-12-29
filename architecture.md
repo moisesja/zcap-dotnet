@@ -325,7 +325,9 @@ could re-sign a child around a copy of its capability with the proof stripped or
 verification method swapped. Candidate isolation is recursive: each ancestor proof is
 walked as its own route with its own lookups, a route that fails is discarded with
 everything it collected, and an ancestor fits through any of its proofs that reaches the
-root, so a failing candidate never vetoes a valid one at any level. The same holds
+root, so a failing candidate never vetoes a valid one at any level, up to the work bound:
+the chain walk tries at most 16 chains, this path keeps at most 16 ancestor routes per
+level, and past either bound verification fails closed. The same independence holds
 through revocation: a co-signed ancestor yields one route per co-signer, each route is
 checked against its own links only, and the first unrevoked route is accepted, as the
 chain walk accepts the first unrevoked chain. Root resolvers

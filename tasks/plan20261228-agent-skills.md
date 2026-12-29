@@ -123,3 +123,26 @@ No library code, tests or workflows change.
 - `.agents/skills/fluentassertions/.gitignore` had been committed in 33f39ca after this plan was written, so its
   removal shows in the diff.
 - Codex was not run. Its documentation says it scans `.agents/skills` up to the repository root.
+
+## Review of PR #180 (2026-12-28)
+
+The review raised three issues and two smaller points. All five were checked against the source and were right. The
+owner approved the fixes.
+
+- [x] `.gitignore`: `**/.claude/*` plus `!/.claude/skills/`. The first version ignored local Claude state only at the
+      repository root, so nested settings and worktrees could be committed.
+- [x] Proof independence: `AGENTS.md`, `zcap-verifier-change` and `architecture.md` now state the bound of 16. The
+      profile check had been called the only exception.
+- [x] Revocation scope: `AGENTS.md` again separates `Root` from `Delegated(delegator)` and says that co-signers are
+      recorded too.
+- [x] `zcap-dependency-upgrade`: run `npm ci` before the interop harness, which skips the install when `node_modules`
+      exists. Tried in a clone with 9.0.1 installed and 9.0.3 in the lockfile: the harness alone passed all its checks
+      on 9.0.1, and the new command passed them on 9.0.3.
+- [x] `--no-track`: a push "can target" `main`, depending on `push.default`. Git's default refuses it.
+
+33f39ca ("PR plans") stays. It is the owner's commit, dropping it needs a force-push, and no other branch has its two
+review plans.
+
+`AGENTS.md` is now 103 lines and the longest skill 94.
+
+The reviewer ran the 996 solution tests, which passed, and confirmed that Codex discovers the five skills.

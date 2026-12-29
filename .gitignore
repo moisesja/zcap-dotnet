@@ -418,6 +418,6 @@ FodyWeavers.xsd
 *.msm
 *.msp
 
-# Claude Code: local state stays out; the skill links into .agents/skills are shared
-.claude/*
-!.claude/skills/
+# Claude Code: local state stays out at every depth; the root skill links into .agents/skills are shared
+**/.claude/*
+!/.claude/skills/

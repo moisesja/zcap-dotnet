@@ -20,10 +20,10 @@ This file holds what every task needs. For the rest:
    git fetch origin && git checkout --no-track -b <issue-number>-<short-slug> origin/main
    ```
 
-   Never edit on `main`. Keep `--no-track`: with `origin/main` as upstream, a plain push goes straight to `main`.
-   Fetch before you research too, since sibling issues often rewrite the same files: if `main` moves, rebase and read
-   the target files again before editing. Check the branch again just before committing, because the owner also works
-   in this checkout.
+   Never edit on `main`. Keep `--no-track`: with `origin/main` as upstream, a push can target `main`, depending on
+   `push.default`. Fetch before you research too, since sibling issues often rewrite the same files: if `main` moves,
+   rebase and read the target files again before editing. Check the branch again just before committing, because the
+   owner also works in this checkout.
 2. **Plan, then wait for approval**, when the work takes three or more steps or an architectural decision. Read as much
    as you like first, but edit nothing. "Address these findings" and "make the change" ask for a plan; they do not
    waive it. If the work goes off course, stop and plan again.
@@ -47,10 +47,15 @@ Breaking one of these is a security defect, even when the tests pass.
 - **Only signed fields decide.** RDFC signs what the context defines and drops the rest. Refuse whatever it would drop,
   rewrite or let a holder restate, and do so before trusting the signature.
 - **Every link is verified** with the proof that named its parent, up to a trusted root, at most ten capabilities long.
-  A child never widens actions, target or expiry. A proof that fails to verify never hides or vetoes a valid chain. The
-  one deliberate exception is the profile check: unsupported content in any proof-set member refuses the capability.
-- **Keys for revocation, replay and budgets** use the id exactly as signed. Revocation is scoped to the delegator that
-  signed the capability, never the bare id, and the signed path never writes `Unscoped`.
+  A child never widens actions, target or expiry.
+- **A proof that fails to verify never hides or vetoes a valid chain**, with two deliberate limits. The chain
+  search stops after 16 candidates and then fails closed; keep that bound on the work. And the profile check refuses
+  the capability when any proof-set member has unsupported content.
+- **Keys for revocation, replay and budgets** use the id exactly as signed. A revocation is keyed by id and scope,
+  never the bare id: `Root` for an unsigned trusted root, `Delegated(delegator)` for a delegated link. A signed
+  revocation of a delegated capability records the delegator of the accepted proof and every co-signer whose proof
+  names the same chain and verifies. With one record, a holder could drop that signer's proof and present another's.
+  The signed path never writes `Unscoped`.
 - **Caveats exist only through the opt-in profile.** A `Caveat` narrows and never authorizes; a resource-owned
   `ICaveatHandler` authorizes, last. No `IsSatisfied` callback, context property bag, unsigned parameters or
   capability-supplied URLs.

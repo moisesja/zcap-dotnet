@@ -42,11 +42,20 @@ rules below are the ones past changes broke.
 
 ## Proof candidates are independent
 
-A proof that fails to verify must never veto a valid one. (Unsupported content is different: `CapabilityProfile` refuses
-the whole capability when any proof-set member carries unsupported vocabulary, its own `@context` or an unbindable
-`verificationMethod`. That is deliberate, and it runs before the candidates.) A candidate is the whole pipeline: parse, authenticate,
-check revocation, apply policy. The rule holds at every recursion depth, and three review rounds each found it
-one level short. Look for:
+Within the 16-candidate search limit, a proof that fails to verify must never veto a valid one. A candidate is the
+whole pipeline: parse, authenticate, check revocation, apply policy. The rule holds at every recursion depth, and
+three review rounds each found it one level short.
+
+Two limits on the rule are deliberate, so keep both:
+
+- **The search is bounded.** The chain walk tries at most `MaxChainCandidates` (16) chains, so it refuses a genuine
+  proof in 17th place, and `ManyJunkProofs_StopAtTheCandidateLimit` requires that. The standalone path tries every
+  leaf proof but keeps at most 16 ancestor routes per level. Past either bound, verification fails closed. Without
+  them, a holder chooses how much work the verifier does.
+- **Unsupported content refuses the whole capability.** `CapabilityProfile` runs before the candidates and refuses
+  unsupported vocabulary, a proof's own `@context` or an unbindable `verificationMethod` in any proof-set member.
+
+Look for:
 
 - a `return` outside the candidate loop, or an "unusable" result that escapes a recursive call;
 - a list, set or cache shared by sibling candidates;

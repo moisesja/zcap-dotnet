@@ -36,7 +36,9 @@ resolution behaviour, so a green test run is not enough for those four.
 5. When a DID or key input behaves differently, test it as delegator, as recipient and invoker, and as an extra listed
    controller, on the chain, envelope and Data Integrity paths. A chain does not resolve its last controller, so
    it can verify while every invocation of it fails.
-6. Run `bash interop/run-interop.sh`, the native AOT sample, the file-based app and `examples/ZcapLd.Examples`.
+6. Run `(cd interop/js && npm ci) && bash interop/run-interop.sh`. The harness installs only when `node_modules` is
+   missing, so without `npm ci` it can pass on the old JavaScript peer after the lockfile has moved.
+7. Run the native AOT sample, the file-based app and `examples/ZcapLd.Examples`.
 
 Never write "no zcap document has this shape" without listing the shapes zcap signs.
 
