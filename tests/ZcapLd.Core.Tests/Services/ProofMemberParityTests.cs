@@ -62,6 +62,8 @@ public class ProofMemberParityTests
         { "revocationMetadata", """{"id":"$own"}""", null },
         { "revocationMetadata", """{"jira:id":"x","@nest":{"caveat":[]},"@context":{}}""", null },
         { "revocationMetadata", "{}", null },
+        // A null inside it is data too, unlike a null member (#176).
+        { "revocationMetadata", """{"note":null,"nested":[null]}""", null },
         // Any other kind is not what the signer writes.
         { "revocationMetadata", "null", CapabilityProfile.RejectionMessage },
         { "revocationMetadata", "\"text\"", CapabilityProfile.RejectionMessage },
@@ -80,6 +82,13 @@ public class ProofMemberParityTests
         { "https://w3id.org/security#caveat", "null", CapabilityProfile.RejectionMessage },
         { "@nest", "{}", CapabilityProfile.KeywordKeyMessage },
         { "example:term", "\"x\"", CapabilityProfile.KeywordKeyMessage },
+        // A null extension member is unsigned (#176). One that Proof models reads as absent.
+        { "expires", "null", CapabilityProfile.NullProofMemberMessage },
+        { "domain", "null", CapabilityProfile.NullProofMemberMessage },
+        { "publicAlias", "null", CapabilityProfile.NullProofMemberMessage },
+        { "revocationReason", "null", CapabilityProfile.NullProofMemberMessage },
+        { "capabilityAction", "null", null },
+        { "capability", "null", null },
     };
 
     [Theory(DisplayName = "A proof member gets the same answer typed and as wire JSON")]

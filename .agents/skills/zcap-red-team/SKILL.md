@@ -47,6 +47,7 @@ decide.
 - Strip, swap, reorder or duplicate a proof, or its `verificationMethod`, at the leaf and one level deeper.
 - A junk proof beside a valid one, in both positions. The valid one must still pass, unless the junk is unsupported
   content, which refuses the whole capability by design.
+- Enough expired proofs to fill the 16-chain limit before the valid one, at the leaf and in an embedded parent.
 - A revoked ancestor re-presented with its proof removed or re-signed, and one revoked under only one co-signer.
 
 **Invocation and revocation**

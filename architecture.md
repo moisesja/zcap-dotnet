@@ -119,6 +119,10 @@ proof. A capability may not carry the context that defines the term, so DataProo
 Contexts on capabilities/proofs must be zcap/v1, a supported proof suite or a registered caveat
 context; inline aliases and unrelated vocabularies are refused. A proof may not carry `@context`
 at all, typed or as wire JSON: it is canonicalized under the document's, so its own is never signed.
+A null proof extension member is refused too, on every proof path: null makes no RDF statement, so a
+holder could add one to a signed proof (#176). Members that `Proof` models read null as absent. A null
+inside `revocationMetadata` is part of the signed literal, so the profile treats it as data; the
+revocation path then refuses the request, as it does for every metadata value that is not a string.
 Generated proofs pass the same profile gate before signing. Standalone proof verification applies the
 guard before its proofless-root shortcut. Envelope invocation checks its separate
 capability argument, body capability and proof capability independently. Signed revocation
@@ -260,9 +264,26 @@ freshness bound, the nonce window, which applies even with `NullNonceStore`. The
 separate: `InvalidProofTime` for a delegation's `created`, `StaleProof` for an invocation's, and
 `Expired` for the capability's own `expires`. A timestamp without an offset is read as UTC.
 
-Revocation authorization intentionally exempts the expiration ceiling, a missing `expires` and
-the delegation-`created` checks so removing authority remains possible; it does
-not exempt unsupported caveats (caveat integrity stays required; caveat policy is skipped).
+A proof may carry its own `expires`, which the signature covers and zcap never writes (#176). It is
+compared with the verifier's clock and without skew, as the capability's is, never with the
+invocation's `created`: the invoker chooses that and could backdate it to revive an expired
+delegation. On a delegation proof, a passed date is `Expired` and an unparseable one is
+`InvalidProofTime`; on an invocation proof both are `StaleProof`. It fails that proof alone, so
+another member of the set can still authorize. The chain search does not follow such a proof, at any
+level, and it neither counts toward the 16 chains nor costs a key lookup. So a parent renewed under
+the same id does not hide behind its lapsed copies, however many chains lead to them. The search
+reports the date only when it had no other chain to try. The date is read again after the last
+controller of the chain has been resolved, because a slow DID host could otherwise carry a call past
+it; the standalone path reads it again after that proof's own lookups. The standalone path applies it
+to ancestors too, although it skips their `created`: otherwise a co-signer's expired proof would be
+an unrevoked route around a parent revoked under the other co-signer.
+
+Revocation authorization intentionally exempts the expiration ceiling, a missing `expires`, the
+delegation-`created` checks and a delegation proof's own `expires` so removing authority remains
+possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
+skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a
+slower clock, or a 6.x one that shares the store, still accepts that proof. The revocation request's
+own `expires` is enforced.
 A chain that is past its expiry or already revoked cannot authorize a new revocation record.
 Revoking a root authorizes against the trusted root
 (explicit or resolved), never the request's copy: a root-only chain has no delegation
@@ -331,7 +352,11 @@ residual cases match the reference stack: a delegator that issues two children w
 (the library mints `urn:uuid` ids); a holder who re-routes a revoked capability under
 another chain they already hold, which grants nothing they lacked; a proof set naming
 several chains, which is revoked on the chain the request presents; and verifiers that
-share a store but disagree on what a root id means. Two further consequences are
+share a store but disagree on what a root id means. Because a delegation proof's own `expires`
+does not bar a revocation (#176), the first and third cases include a chain that has lapsed that
+way: a controller named only in an older copy of a parent, reissued under the same id, can still
+revoke a child of the newer copy, and a request that presents a lapsed chain before a live one is
+recorded on the lapsed one. Two further consequences are
 documented on `RevokeCapabilityAsync`: a capability co-signed by several co-controllers
 and revoked from a one-proof copy stays alive under the other signer's proof until that
 proof or co-controller revokes it, and a revoked delegated id re-presented as a
@@ -341,13 +366,13 @@ holder-supplied root object.
 A signed request binds the capability id. It does not bind the copy presented with it, and
 it does not name a verifier: `invocationTarget` is signed but only compared with the request
 body. Records are written before the nonce is consumed, so a failed write can be retried
-with the same request. A captured request can therefore be re-posted while it is fresh
-(five minutes by default) with another copy of the id, which records that copy's scopes
-before the replay is refused, or sent to another verifier that trusts the chain, which
-records it too. Every recorded scope still comes from a proof verified on a chain that
-verifier trusts and on which the signer may revoke, so a replay can only widen a revocation
-the signer could have made, and it grants nothing. This is accepted for 6.0.0; binding the
-request to the copy is not planned (#161, closed as won't fix).
+with the same request. A captured request can therefore be re-posted while it is fresh (five
+minutes by default) with another copy of the id, which records that copy's scopes before the
+replay is refused, or sent to another verifier that trusts the chain, which records it too.
+Every recorded scope still comes from a proof verified on a chain that verifier trusts, or
+would but for a proof's own expiry, and on which the signer may revoke, so a replay can only
+widen a revocation the signer could have made, and it grants nothing. This is accepted for
+6.0.0; binding the request to the copy is not planned (#161, closed as won't fix).
 
 The store key is `RevocationScope.KeyFor(id)`, a SHA-256 over the RFC 8785 form of the id
 and the scope's text, so no bare id is ever a key and collation cannot merge records.

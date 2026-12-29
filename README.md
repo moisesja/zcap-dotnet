@@ -223,8 +223,9 @@ embedded parent).
 > multibase must be rewritten, and the capabilities issued by or to it re-delegated. Check the stored
 > `controller` values: a chain whose last controller uses another form still verifies, and only its
 > invocations fail (see the CHANGELOG). An invocation whose key can never resolve returns `InvalidSignature`
-> instead of `CouldNotVerify`, so check code that switches on the outcome. zcap's own API and proof bytes are
-> unchanged, and other 6.x capabilities still verify.
+> instead of `CouldNotVerify`, so check code that switches on the outcome. A proof's own `expires`, which zcap
+> never writes but another stack may, is now enforced, and a null proof member is refused. zcap's own API and
+> proof bytes are unchanged, and other 6.x capabilities still verify.
 
 ## Revocation Extensibility
 

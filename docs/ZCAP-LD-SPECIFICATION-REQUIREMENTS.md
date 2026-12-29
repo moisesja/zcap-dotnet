@@ -73,15 +73,16 @@ trusted. The convenience `Invocation` envelope is a separate in-stack format.
 Freshness, controller authorization, signature validity, native restrictions,
 revocation and nonce replay checks apply. Invocation `created` must be parseable,
 within the nonce window, and no more than the configured skew in the future.
-Delegation proofs are durable and have no lower freshness bound.
+Delegation proofs are durable and have no lower freshness bound. Any proof's own
+`expires`, when present, must be parseable and not have passed on the verifier's clock.
 
 The spec does not define outcomes for a key that cannot be resolved. This library denies a proof
 whose key can never resolve and reports a resolver failure as `CouldNotVerify` (#179), for invokers
 (`InvokerKeyOutcomeTests`) and delegators (`DelegatorKeyOutcomeTests`).
 
 Evidence: `DataIntegrityInvocationTests`, `DelegatedInvocationComplianceTests`,
-`VerificationServiceFreshnessTests`, `VerificationServiceReplayTests` and interop
-checks 7–12. HTTP-signature transport is not implemented by this library and not planned (#119, closed as won't fix).
+`VerificationServiceFreshnessTests`, `VerificationServiceReplayTests`,
+`ProofExpiryTests` and interop checks 7–12. HTTP-signature transport is not implemented by this library and not planned (#119, closed as won't fix).
 
 ## Unsupported caveats and security regression contract (#149)
 
@@ -132,7 +133,8 @@ their tests:
 Fields the verifier keys on must be signed in every profile: envelope `created` is signed under
 the suite context, ids must be normalized absolute IRIs, and a proof-set link verifies only with
 the proof whose chain named its parent. Each chain the proofs name is tried, up to 16
-(`SignedBindingTests`, `ProofSetChainTests`).
+(`SignedBindingTests`, `ProofSetChainTests`). A null proof extension member is unsigned and is
+refused on every proof path (`NullProofMemberTests`).
 
 ## Revocation and optional verifier policies
 
@@ -150,8 +152,10 @@ embedded parents (`VerificationServiceRevocationScopeTests`). See
 The verifier offers opt-in expiration ceilings (three months by default), required
 delegation `created`, and unknown-root-field rejection. Expiration ceiling and
 delegation-time policy carve-outs for revocation remain separate from the always-on
-unsupported-caveat rejection. See `VerificationServicePolicyTests`,
-`VerificationServiceDelegationFreshnessTests` and the revocation tests.
+unsupported-caveat rejection. A delegation proof's own `expires` is always enforced for
+authorization and never for revocation; the request's own is enforced. See
+`VerificationServicePolicyTests`, `VerificationServiceDelegationFreshnessTests`,
+`ProofExpiryTests` and the revocation tests.
 
 ## Compatibility criteria
 
