@@ -679,6 +679,28 @@ public class UncheckedCoSignerRevocationTests
         _controllers.Asked.Count(did => did == leaf.Bob).Should().Be(2);
     }
 
+    [Fact(DisplayName = "A proof whose own date passes while the revocation is running is recorded")]
+    public async Task ProofThatLapsesMeanwhile_IsRecorded()
+    {
+        var leaf = await CoSignedAsync();
+        var expiresAt = DateTime.UtcNow.AddSeconds(2);
+        await ProofMemberSigner.ResignAsync(_dids, leaf.Capability, leaf.Alice, "expires",
+            JsonSerializer.SerializeToElement(ZcapTimestamps.Format(expiresAt)), leaf.AliceProof);
+        var request = await RequestAsync(leaf.Capability, leaf.Bob);
+        _keys.Failures[leaf.Alice] = async () =>
+        {
+            if (expiresAt - DateTime.UtcNow is { Ticks: > 0 } left)
+                await Task.Delay(left + TimeSpan.FromMilliseconds(50));
+            return await _dids.ResolvePublicKeyAsync(leaf.AliceProof.VerificationMethod);
+        };
+
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeTrue();
+
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull("a verifier with a slower clock still accepts it");
+        _keys.KeyLookups.Count(lookup => lookup.StartsWith(leaf.Alice, StringComparison.Ordinal)).Should().Be(2,
+            "the date had not passed when the first search started");
+    }
+
     [Theory(DisplayName = "A revoker whose authority cannot be checked records nothing, and one with authority below is not held up")]
     [InlineData("controller not resolvable")]
     [InlineData("controller throws")]
