@@ -304,6 +304,51 @@ public class RespelledProofRevocationTests
         }
     }
 
+    // Verification passes over this spelling, so it finds Alice's proof however many come before it.
+    [Fact(DisplayName = "Respelled junk does not use up the limit before the chain that verifies")]
+    public async Task RespelledJunk_DoesNotHideTheLiveChain()
+    {
+        var leaf = await CoSignedAsync("one parent");
+        var presented = CapabilityJson.Edit(leaf.Capability, json =>
+        {
+            var junk = Enumerable.Range(0, 3 * VerificationService.MaxChainCandidates).Select(i =>
+            {
+                var proof = json["proof"]![1]!.DeepClone();
+                proof["verificationMethod"] = $"did:web:junk-{i}.example#key";
+                Respell(proof, "purpose");
+                return proof;
+            });
+            json["proof"] = new JsonArray([.. junk, json["proof"]![0]!.DeepClone()]);
+        });
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
+
+        await RevokeAsync(presented, leaf.Alice);
+
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    // Only the second walk, which follows expired proofs, meets this one.
+    [Theory(DisplayName = "An expired co-signer on a chain that cannot be read withholds success")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ExpiredUnreadableCoSigner_WithholdsSuccess(bool bobFirst)
+    {
+        var leaf = await CoSignedAsync("two parents");
+        var bobs = leaf.Capability.Proof!.Values[1];
+        await ProofMemberSigner.ResignAsync(_did, leaf.Capability, leaf.Bob, "expires",
+            JsonSerializer.SerializeToElement(ZcapTimestamps.Format(DateTime.UtcNow.AddMinutes(-5))), bobs);
+        var presented = CapabilityJson.Edit(leaf.Capability, json =>
+        {
+            Respell(json["proof"]![1]!, "parent context");
+            if (bobFirst) json["proof"] = new JsonArray(json["proof"]![1]!.DeepClone(), json["proof"]![0]!.DeepClone());
+        });
+
+        (await RevokeAsync(presented, leaf.Owner)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.NotContain(leaf.Alice);
+        (await RevokeAsync(leaf.Capability, leaf.Owner)).Should().BeTrue();
+    }
+
     // The id of the parent is signed, so no other spelling of this chain could name the right one.
     [Fact(DisplayName = "A signed proof on a chain to another parent does not hold a revocation back")]
     public async Task ChainToAnotherParent_DoesNotWithholdSuccess()
