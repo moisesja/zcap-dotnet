@@ -258,6 +258,9 @@ A caveat class must not change text on its way to or from JSON:
 
   Such text can then still be signed as U+FFFD, and the default `IsAttenuationOf` can accept a different ill-formed
   value or refuse an unchanged one. Well-formed text is not affected.
+- **Use those options only to write the caveat.** While a caveat is issued they refuse ill-formed text, and while it is
+  compared they count it as part of the caveat. That includes text that a getter only measures, and text that a
+  resolver, store or signer writes with options a converter kept, if a getter calls the library.
 - **Cut text on a character boundary.** A property that cuts a string can split a surrogate pair. The issuer refuses
   the result. A verifier compares the values as the class read them, and the default `IsAttenuationOf` then accepts a
   child only if the class writes both values as the same JSON, with dictionary entries in the same order.

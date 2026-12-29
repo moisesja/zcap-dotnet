@@ -846,9 +846,33 @@ public partial class CaveatIllFormedTextTests
 
     private sealed class Raw : Caveat
     {
+        private readonly string? _json;
         public override string Type => "Raw";
-        [JsonConverter(typeof(RawConverter))] public string? Json { get; init; }
+        [JsonIgnore] public Action? OnRead { get; init; }
+        [JsonConverter(typeof(RawConverter))]
+        public string? Json
+        {
+            get { OnRead?.Invoke(); return _json; }
+            init => _json = value;
+        }
         public string? V { get; init; }
+    }
+
+    [Theory(DisplayName = "The caveat itself is serialized and parsed before the other one is touched")]
+    [InlineData("1", "1", "first second")]
+    [InlineData("1", "[1", "first second")]
+    [InlineData("[1", "1", "first")]
+    public void IsAttenuationOf_FinishesTheFirstCaveatFirst(string first, string second, string expected)
+    {
+        var order = new List<string>();
+        Raw Create(string name, string json) => new() { Json = json, OnRead = () => order.Add(name) };
+        var compare = () => Create("first", first).IsAttenuationOf(Create("second", second));
+
+        if (first == second)
+            compare().Should().BeTrue();
+        else
+            compare.Should().Throw<JsonException>();
+        order.Should().Equal(expected.Split(' '));
     }
 
     [Fact(DisplayName = "Broken output of a converter stays a fault, also next to ill-formed text")]
@@ -897,11 +921,12 @@ public partial class CaveatIllFormedTextTests
         var answers = new HashSet<string>();
         foreach (var one in outputs)
         foreach (var two in outputs)
+        foreach (var text in new[] { "abc", "ab\ufffd" }) // a real U+FFFD is recorded, and is not ill formed
         {
-            var (first, second) = (new Raw { Json = one, V = "abc" }, new Raw { Json = two, V = "abc" });
+            var (first, second) = (new Raw { Json = one, V = text }, new Raw { Json = two, V = text });
             var expected = Outcome(() => JsonElement.DeepEquals(
                 JsonSerializer.SerializeToElement(first, typeInfo), JsonSerializer.SerializeToElement(second, typeInfo)));
-            Outcome(() => first.IsAttenuationOf(second)).Should().Be(expected, "{0} and {1}", one, two);
+            Outcome(() => first.IsAttenuationOf(second)).Should().Be(expected, "{0} and {1}, next to {2}", one, two, text);
             answers.Add(expected);
         }
 

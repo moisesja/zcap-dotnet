@@ -37,7 +37,8 @@ public class CaveatCodeScopeTests
             log.Add(hook);
     }
 
-    // Getters and converter writes belong to the serialization that an operation is for, so they are only logged.
+    // The getters and converter writes of a caveat belong to the serialization that an operation is for, so they are only
+    // logged.
     private static void Serialized(string hook)
     {
         if (Log.Value is { } log)
@@ -64,7 +65,11 @@ public class CaveatCodeScopeTests
 
         public override void Write(Utf8JsonWriter writer, Level value, JsonSerializerOptions options)
         {
-            Serialized("Level write");
+            // Registration writes the first member to see that it becomes a number. The caveats here use the other one.
+            if (value == Level.Low)
+                Called("Level write, sample");
+            else
+                Serialized("Level write");
             writer.WriteNumberValue((int)value);
         }
     }
@@ -210,8 +215,8 @@ public class CaveatCodeScopeTests
             operation.Replaced.Should().BeEmpty("{0} is not part of what is compared", name);
         }
 
-        hooks.Should().BeEquivalentTo("Level converter", "Level read", "Level write", "Type", "getter", "setter", "Validate",
-            "IsAttenuationOf", "handler type", "enforce", "enforce, continued", "release");
+        hooks.Should().BeEquivalentTo("Level converter", "Level read", "Level write, sample", "Level write", "Type", "getter",
+            "setter", "Validate", "IsAttenuationOf", "handler type", "enforce", "enforce, continued", "release");
         // As before #186: one Type read per value, before Validate.
         Run(scenarios["read"]).Should().Equal("Level read", "setter", "Type", "Validate");
     }

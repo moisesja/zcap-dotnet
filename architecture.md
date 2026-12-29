@@ -247,6 +247,8 @@ the revoked link. The request belongs to the operation (an `AsyncLocal`) and end
 options, because a converter may keep the options it is given. When the library runs caveat or handler code to
 register, issue, read or verify, it does so outside of the request, because a getter may use the library while its
 own caveat is written. `CaveatCodeScopeTests` logs each such call; wrap a new one in `CaveatJsonEncoder.Outside`.
+Resolvers, stores and signers are not wrapped. The request reaches one only if it serializes with options that a
+caveat converter kept.
 
 `Caveat.IsAttenuationOf`, which has no registry in scope, compares parameters through a
 process-wide `Type -> JsonTypeInfo` metadata cache that both overloads fill; the cache holds
