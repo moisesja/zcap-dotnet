@@ -363,10 +363,10 @@ delegation-`created` checks and a delegation proof's own `expires` so removing a
 possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
 skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a
 slower clock, or a 6.x one that shares the store, still accepts that proof. Revocation therefore
-follows expired proofs too, in a second walk with its own limit of 16 chains, so that they cannot
-keep a live chain from being recorded (#195). The revocation request's own `expires` is enforced.
-A chain that is past a capability's own `expires`, or already revoked, cannot authorize a new
-revocation record.
+follows expired proofs too, in a second walk with its own limit of 16 chains, so that proofs which
+have already expired cannot keep a live chain from being recorded (#195). The revocation request's own
+`expires` is enforced. A chain that is past a capability's own `expires`, or has a revoked ancestor,
+cannot authorize a new revocation record.
 Revoking a root authorizes against the trusted root
 (explicit or resolved), never the request's copy: a root-only chain has no delegation
 proof, so the caller's `controller` is never consulted. Whether an id is a root is decided

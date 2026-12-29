@@ -96,15 +96,17 @@ status does not tell these cases apart; the log does.
 - **A co-signer's proof is written in a form the verifier does not read.** The same Warning names that delegator,
   with the refusal as its cause. The capability was altered after it was signed: revoke the copy as it was
   issued. If the signer is unknown to you, drop that proof or write a record for it, as above.
+- **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
+  object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it.
 - **More than 16 chains.** Send the capability in parts, each with some of the proofs.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
 verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of
-account. Expired proofs never keep a valid chain from being recorded. If the delegator of an expired chain cannot be
-reached any more, send the copy without the proofs that lead to it, also when the date that has passed is on a parent's
-proof. That returns `true` if the signer may revoke every chain that is left.
+account. Proofs that have already expired never keep a valid chain from being recorded. If the delegator of an expired
+chain cannot be reached any more, send the copy without the proofs that lead to it, also when the date that has passed
+is on a parent's proof. That returns `true` if the signer may revoke every chain that is left.
 
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
 A parent with a controller that cannot be asked is the exception: its document might list the signer. That
