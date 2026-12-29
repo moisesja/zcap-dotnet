@@ -50,10 +50,12 @@ inherited caveats. Only invocation verification authorizes caveats; chain checks
 `VerificationPolicy.AllowTargetAttenuation` defaults to false; explicitly enable
 it for path/query narrowing. The target API must enforce parameter semantics.
 
-Use `IRevocationStore` and signed revocation requests. Replicated verifiers must
-share authoritative revocation state; there is no automatic polling of a URI
-supplied by a capability holder. `INonceStore` must likewise be shared when replay
-protection spans verifier instances.
+Use `IRevocationStore` and signed revocation requests. `RevokeCapabilityAsync` returns `true`
+only when the presented capability no longer verifies on this verifier. `false` can follow a
+partial revocation, for example when a co-signer's key could not be looked up; the same request
+can then be retried. Replicated verifiers must share authoritative revocation state; there is no
+automatic polling of a URI supplied by a capability holder. `INonceStore` must likewise be
+shared when replay protection spans verifier instances.
 
 Revocation records are keyed by the capability id and a `RevocationScope`: the delegator that
 signed the capability (the DID of its delegation proof's verification method, as

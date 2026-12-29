@@ -191,9 +191,10 @@ public interface IVerificationService
     /// Storage precedes nonce consumption so a failed store write can be retried. A false
     /// result from the subsequent replay check does not roll back a completed write.
     /// <para>
-    /// Authorization still requires a valid chain: a capability that is already expired,
-    /// revoked, or has a revoked ancestor is already inert and cannot be explicitly re-revoked.
-    /// This is by design; callers building audit trails must not expect a new record for it.
+    /// Authorization still requires a valid chain: a capability that is already expired or has a revoked
+    /// ancestor is already inert and cannot be explicitly revoked. One that is itself revoked can be revoked
+    /// again (#195): a new request returns true and leaves the first record as it is, unless that record would
+    /// lapse before the capability expires. Callers building audit trails must not expect a new record for either.
     /// Revocation exempts expiration ceilings, delegation-created checks, a delegation proof's own
     /// <c>expires</c> (#176) and a missing or unreadable delegated expiration, but never unsupported vocabulary. The
     /// request's own proof is not exempt: it is refused past its freshness window or its own
@@ -220,8 +221,16 @@ public interface IVerificationService
     /// the presented capability no longer verifies on this verifier</b>, whichever of its proofs a holder
     /// keeps; an explicit root limits that to chains ending at it. False can therefore follow a completed
     /// write: when the capability still verifies on a chain that this revoker may not revoke, when a chain
-    /// could not be checked (retry the same request), or when a delegator on the capability lies past the
-    /// 16 chains searched (present that delegator's proof on its own).
+    /// could not be checked, or when a delegator on the capability lies past the 16 chains searched (present
+    /// that delegator's proof on its own).
+    /// </para>
+    /// <para>
+    /// "Could not be checked" is a failed lookup of a signer's key, a controller document or a root (#195). One
+    /// Warning names the delegators left out, and the same request can be retried while it is fresh. If the
+    /// outage lasts, an operator can write the missing record (<see cref="IRevocationService.RevokeAsync"/> in
+    /// <see cref="RevocationScope.Delegated(string)"/>); the next request then returns true. A proof by a signer
+    /// that the parent does not list can never verify, so it does not hold the answer back and its key is not
+    /// looked up.
     /// </para>
     /// <para>
     /// Consequences of scoping: a capability co-signed by several co-controllers of its parent, presented
@@ -243,7 +252,7 @@ public interface IVerificationService
     /// <param name="capability">The capability to revoke, with its full delegation chain.</param>
     /// <param name="signedRevocation">The signed request from <see cref="ISigningService.SignRevocationAsync"/>.</param>
     /// <returns>True if authenticated, authorized, fresh, recorded for every chain on which the capability
-    /// could still verify, and not replayed; otherwise false.</returns>
+    /// could still verify, by this call or before it, and not replayed; otherwise false.</returns>
     /// <exception cref="ArgumentNullException">Capability or signedRevocation is null.</exception>
     Task<bool> RevokeCapabilityAsync(Capability capability, Invocation signedRevocation);
 

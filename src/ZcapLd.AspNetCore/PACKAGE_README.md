@@ -49,9 +49,11 @@ builder.Services.AddZcapRevocationSupport<MyRevocationStore>();
 
 - `POST /zcaps/revocations/{*capabilityId}` — revoke from a **signed** request (proof-of-possession).
   Body: `{ capability, signedRevocation }` (the latter from `ISigningService.SignRevocationAsync`).
-  Returns `403` when unauthenticated/unauthorized, or when the capability still verifies on another
-  chain that the signer may not revoke. Requires `AddZcapServices()` (it resolves
-  `IVerificationService`), not `AddZcapRevocationSupport()` alone.
+  Returns `200` once the capability no longer verifies here, also when it was revoked before. Returns `403`
+  when unauthenticated/unauthorized, or when one of the capability's proofs could still be used: its
+  delegator could not be checked, so retry, or the signer may not revoke that chain. What could be revoked
+  is recorded. Requires `AddZcapServices()` (it resolves `IVerificationService`), not
+  `AddZcapRevocationSupport()` alone.
 
 There is no status GET. The ZCAP specification and the Digital Bazaar stack define only the POST,
 and a bare id has no single status once records are scoped (#158). Holders learn of revocation

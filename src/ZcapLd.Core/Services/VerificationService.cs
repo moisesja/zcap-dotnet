@@ -2893,8 +2893,9 @@ public class VerificationService : IVerificationService
     /// Authorization requires a valid chain, with expiration-ceiling, delegation-created and
     /// delegation-proof-expiry exceptions. The request's own proof gets none: past its <c>created</c>
     /// window or its own <c>expires</c> it is refused. Already-expired capabilities or chains with a revoked ancestor are
-    /// already inert and cannot be explicitly re-revoked; by design, audit callers must not expect
-    /// a new record for them. Unsupported vocabulary is never exempted.
+    /// already inert and cannot be explicitly revoked; by design, audit callers must not expect
+    /// a new record for them, nor for a capability that is revoked already, which returns true (#195).
+    /// Unsupported vocabulary is never exempted.
     /// The recorded RevokedBy is the authenticated verification method's bare DID. Replay keys
     /// on the request ID, so clients must mint a fresh ID for each request. Storage precedes nonce
     /// consumption to permit retries after store failures; a later replay denial does not undo a
@@ -2904,7 +2905,7 @@ public class VerificationService : IVerificationService
     /// <param name="capability">The capability to revoke, with its full delegation chain (for authorization).</param>
     /// <param name="signedRevocation">The signed revocation request (see <see cref="ISigningService.SignRevocationAsync"/>).</param>
     /// <returns>True if authenticated, authorized, fresh, and recorded for every chain on which the
-    /// capability could still verify; otherwise false.</returns>
+    /// capability could still verify, by this call or before it; otherwise false.</returns>
     /// <exception cref="ArgumentNullException">Capability or signedRevocation is null.</exception>
     public Task<bool> RevokeCapabilityAsync(Capability capability, Invocation signedRevocation)
         => RevokeCapabilityInternalAsync(capability, signedRevocation, explicitRoot: null);

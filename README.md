@@ -273,8 +273,9 @@ Use `ZcapLd.AspNetCore` when your runtime is ASP.NET and you want ready-made min
 
 - Register services via `AddZcapServices()` (the POST/revoke endpoint resolves `IVerificationService`)
 - Map routes via `MapZcapRevocationEndpoints(...)`
-- POST a signed `{ capability, signedRevocation }`; the endpoint returns `403` if unauthenticated/unauthorized,
-  or if the capability still verifies on another chain that the signer may not revoke
+- POST a signed `{ capability, signedRevocation }`; the endpoint returns `200` once the capability no longer
+  verifies here, and `403` if the request is unauthenticated or unauthorized, or if a proof of the capability
+  could still be used ([what to do then](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete))
 - Override route prefix when needed (for example `/wallet/revocations`)
 - Address a capability as `/zcaps/revocations/{encodeURIComponent(capabilityId)}`; the endpoint decodes it
   exactly once, so a root id (`urn:zcap:root:https%3A%2F%2F…`) is encoded twice in the URL

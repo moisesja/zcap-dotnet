@@ -58,6 +58,9 @@ decide.
   for a path that skips a date it cannot read. Such a capability must stay revocable.
 - Alternate holder-chosen fields (`created`, invocation id) to reset a caveat handler's budget.
 - Revoke with a root the caller supplies, and with a root unrelated to the capability.
+- A revocation that returns `true` while a copy with any subset of the presented proofs verifies, now or once an
+  outage ends: a co-signer, a second parent copy or a root that cannot be looked up, 17 chains, a record that lapses.
+- The reverse: a holder or an outsider who keeps a revocation from ever returning `true`.
 
 **Malformed input** (raw strings, in Development and in Production; expect a 4xx with a fixed message and no exception detail)
 - A duplicate key at the top level and nested, `[]`, `{}`, `null` members, wrong JSON types, a lone surrogate, an

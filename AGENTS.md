@@ -53,9 +53,12 @@ Breaking one of these is a security defect, even when the tests pass.
   the capability when any proof-set member has unsupported content.
 - **Keys for revocation, replay and budgets** use the id exactly as signed. A revocation is keyed by id and scope,
   never the bare id: `Root` for an unsigned trusted root, `Delegated(delegator)` for a delegated link. A signed
-  revocation of a delegated capability records the delegator of the accepted proof and every co-signer whose proof
-  names the same chain and verifies. With one record, a holder could drop that signer's proof and present another's.
-  The signed path never writes `Unscoped`.
+  revocation of a delegated capability records the delegator of every proof on it that verifies on a chain the
+  revoker may revoke, within the search limit. With one record, a holder could drop that signer's proof and present
+  another's. The signed path never writes `Unscoped`.
+- **A revocation that returns `true` has stopped the capability**, whichever of the presented proofs a holder keeps. A
+  proof that could not be checked or a chain out of the revoker's reach makes it `false`. A proof that can never
+  verify does not, or any holder could keep revocations from succeeding.
 - **Caveats exist only through the opt-in profile.** A `Caveat` narrows and never authorizes; a resource-owned
   `ICaveatHandler` authorizes, last. No `IsSatisfied` callback, context property bag, unsigned parameters or
   capability-supplied URLs.

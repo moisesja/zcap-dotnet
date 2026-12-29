@@ -169,12 +169,24 @@ delegating from a delegated capability that has none.
     expired when the chain search reaches it does not count toward the limit of 16 chains, so it cannot hide a
     renewed one. Proofs that expire while the search is running can still count; a retry can then succeed.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
-- **A successful revocation stops the capability (#195).** The proofs of one capability can name different
-  copies of its parent. 6.0.1 recorded a signed revocation on the first of those chains only and returned
-  true, so the capability kept working on another. `RevokeCapabilityAsync` now records every chain on which
-  the revoker may revoke. It returns false, and the ASP.NET endpoint `403`, when the capability still verifies
-  on a chain that the revoker has no authority over, when a chain could not be checked, or when a delegator
-  lies past the 16 chains searched. What it recorded stands. A capability with one chain behaves as before.
+- **A successful revocation stops the capability (#195).** `RevokeCapabilityAsync` could return true, and the
+  ASP.NET endpoint `200`, while the capability kept working under another of its proofs. True now means that
+  the presented capability no longer verifies on this verifier, whichever of its proofs a holder keeps:
+  - The proofs of one capability can name different copies of its parent. 6.0.1 recorded the first of those
+    chains only. Every chain on which the revoker may revoke is now recorded.
+  - A co-signer whose key, controller document or root could not be looked up was left out without a word to
+    the revoker. The answer is now false, what could be checked is recorded, and one Warning names the
+    delegators left out. The same request can be retried.
+  - The answer is also false when the capability still verifies on a chain that the revoker may not revoke, or
+    when a delegator lies past the 16 chains searched.
+  - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,
+    and its key is no longer looked up.
+
+  [What to do about a false or `403`](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete).
+- **Revoking again succeeds (#195).** A new request to revoke what is already revoked returned false. It now
+  returns true, and the endpoint `200`, for a signer with authority, and the first record stays as it is.
+  Replaying a completed request is still refused. A record in the same scope that would lapse before the
+  capability expires, which only an operator can have written, is replaced by a permanent one.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation

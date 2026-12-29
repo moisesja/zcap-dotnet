@@ -157,7 +157,9 @@ the Digital Bazaar stack keys them, so a forged copy of an id under another chai
 revoke it; the standalone proof path reaches each ancestor's delegator through the
 embedded parents (`VerificationServiceRevocationScopeTests`). A capability whose proofs name
 several chains is revoked on each one the revoker may revoke, and success is reported only
-when none is left on which it verifies (`RevocationOfEveryChainTests`). See
+when none is left on which it verifies (`RevocationOfEveryChainTests`), or could verify once a
+failed lookup works again (`UncheckedCoSignerRevocationTests`). The spec defines no result for
+a revocation that is only partly possible. See
 [Revocation scope](../architecture.md#revocation-scope).
 
 The verifier offers opt-in expiration ceilings (three months by default), required

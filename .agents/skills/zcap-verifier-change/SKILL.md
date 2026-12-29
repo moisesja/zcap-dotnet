@@ -62,6 +62,9 @@ Look for:
 - a list, set or cache shared by sibling candidates;
 - any step that merges alternatives before deciding, such as one revocation read over all routes.
 
+A signed revocation asks the opposite question: could any candidate still verify? There, a fault is not a refusal, and
+one candidate's answer must not stand for another's.
+
 `VerifyBuiltChainAsync` and the chain walk that calls it already have the right shape. Mirror them stage for
 stage.
 

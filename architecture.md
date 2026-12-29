@@ -443,9 +443,32 @@ copies of its parent, so the revocation walks every chain that verification woul
 only the first that matches, and judges the revoker on each: controlling a link of one chain
 never revokes another. A second walk, only when a proof is past its own `expires`, adds the
 chains that a verifier with a slower clock might still accept. Each walk stops after the usual
-16 chains. The call returns false, and keeps what it recorded, when a live chain is not the
-revoker's to revoke, when a chain could not be checked, or when the walk was cut short and a
-delegator on the leaf is not recorded. In those cases the nonce is not consumed.
+16 chains. If a walk was cut short or a check failed, one more pass takes the leaf's other
+proofs that name the first granted chain, embedded parent included, and stops after 16
+failures. The call returns false, keeps what it recorded and does not consume the nonce when:
+
+- a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
+  lapses before the capability expires;
+- a lookup failed: a signer's key, a controller document or a root. "Not checked" belongs to the
+  delegator's scope. Only a record in that scope settles it, from another proof of the same
+  signer, from an earlier call or from an operator, because the store key has no chain in it: the
+  record then covers every chain that signer closed. A refusal on another chain settles nothing,
+  since it was judged against another parent. One Warning per call names the delegators left out;
+- a walk was cut short and a delegator on the leaf is not recorded.
+
+A proof that can never verify does not count, or a holder could keep every revocation from
+succeeding with a junk proof whose host never answers. So a revocation asks the controllers of
+the parent, which is verified by then, before it looks up the signer's key, where verification
+checks the signature first. A forged proof under the name of a listed controller still counts
+while that controller cannot be reached. What is an answer and what is a fault follows the
+resolver contracts: a resolver that reports an outage as `notFound` lets the revocation
+succeed without that co-signer.
+
+An existing record is left as it is, so a repeated revocation succeeds without rewriting who
+revoked first and why. Like the reference server, which refuses a duplicate, the signed path
+never overwrites one, except a record in the same scope that would lapse before the capability
+expires. The lookup and the write are two steps, so of two concurrent first revocations the
+later one is kept.
 
 A signed request binds the capability id. It does not bind the copy presented with it, and
 it does not name a verifier: `invocationTarget` is signed but only compared with the request
