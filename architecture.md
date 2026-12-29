@@ -269,22 +269,26 @@ compared with the verifier's clock and without skew, as the capability's is, nev
 invocation's `created`: the invoker chooses that and could backdate it to revive an expired
 delegation. On a delegation proof, a passed date is `Expired` and an unparseable one is
 `InvalidProofTime`; on an invocation proof both are `StaleProof`. It fails that proof alone, so
-another member of the set can still authorize. The chain search does not follow such a proof, at any
-level, and it neither counts toward the 16 chains nor costs a key lookup. So a parent renewed under
-the same id does not hide behind its lapsed copies, however many chains lead to them. The search
-reports the date only when it had no other chain to try. The date is read again after the last
-controller of the chain has been resolved, because a slow DID host could otherwise carry a call past
-it; the standalone path reads it again after that proof's own lookups. The standalone path applies it
-to ancestors too, although it skips their `created`: otherwise a co-signer's expired proof would be
-an unrevoked route around a parent revoked under the other co-signer.
+another member of the set can still authorize. When verifying, the chain search does not follow such
+a proof, at any level, and it neither counts toward the 16 chains nor costs a key lookup. So a parent
+renewed under the same id does not hide behind copies whose proofs have expired, however many chains
+lead to them. The search reports the date only when it had no other chain to try. The date is read
+again after the last delegator's key and controller have been resolved, because a slow DID host could
+otherwise carry the call past it. Nothing reads it after that, so, like the capability's own
+`expires`, it can still pass while the revocation store, the invoker's DID or a caveat handler
+answers. The standalone path reads it again after each proof's own lookups. That path applies it to
+ancestors too, although it skips their `created`: otherwise a co-signer's expired proof would be an
+unrevoked route around a parent revoked under the other co-signer.
 
 Revocation authorization intentionally exempts the expiration ceiling, a missing `expires`, the
 delegation-`created` checks and a delegation proof's own `expires` so removing authority remains
 possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
 skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a
-slower clock, or a 6.x one that shares the store, still accepts that proof. The revocation request's
-own `expires` is enforced.
-A chain that is past its expiry or already revoked cannot authorize a new revocation record.
+slower clock, or a 6.x one that shares the store, still accepts that proof. Revocation therefore
+follows expired proofs, and they count toward its 16 chains (#195). The revocation request's own
+`expires` is enforced.
+A chain that is past a capability's own `expires`, or already revoked, cannot authorize a new
+revocation record.
 Revoking a root authorizes against the trusted root
 (explicit or resolved), never the request's copy: a root-only chain has no delegation
 proof, so the caller's `controller` is never consulted. Whether an id is a root is decided

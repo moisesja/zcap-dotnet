@@ -1847,12 +1847,19 @@ public class VerificationService : IVerificationService
     {
         var parentId = current.ParentCapability!;
 
-        // Every id the chain names is a revocation key; only the normalized form is signed.
-        if (rawChain.Any(entry => !CanonicalIri.IsCanonical(ExtractCapabilityId(entry))))
+        // Every id the chain names is a revocation key; only the normalized form is signed. The check canonicalizes
+        // each id, so the chain search leaves the ancestors' to ExtendChainAsync: a chain is complete only when every
+        // id listed here equals that of a link it has visited and checked. Otherwise links that have lapsed, which do
+        // not count toward the limit, could buy one canonicalization per listed id (#176).
+        void RequireCanonicalIds()
         {
-            throw new CapabilityValidationException(
-                $"Every capabilityChain id {CanonicalIri.RequirementMessage}.");
+            if (rawChain.Any(entry => !CanonicalIri.IsCanonical(ExtractCapabilityId(entry))))
+                throw new CapabilityValidationException(
+                    $"Every capabilityChain id {CanonicalIri.RequirementMessage}.");
         }
+
+        if (search is null)
+            RequireCanonicalIds();
 
         // First-level delegation: the parent IS the root, referenced by id only -> chain is EXACTLY [rootId].
         if (string.Equals(parentId, chainRootId, StringComparison.Ordinal))
@@ -1863,6 +1870,7 @@ public class VerificationService : IVerificationService
                     "First-level delegation capabilityChain MUST be exactly [rootCapabilityId] (root referenced by id only).");
             }
 
+            RequireCanonicalIds(); // the root's id, before the resolver is asked for it
             if (search is null)
                 return await ResolveRootCapabilityAsync(chainRootId, explicitRoot);
             if (!search.Roots.TryGetValue(chainRootId, out var root))

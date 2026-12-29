@@ -89,14 +89,14 @@ null member.
   - A delegation proof returns `Expired` when the date has passed and `InvalidProofTime` when it is not a
     timestamp, at the leaf and for every ancestor.
   - An invocation proof returns `StaleProof` for both, and a signed revocation request is refused.
-  - In a proof set only that proof fails; another valid one still authorizes. An expired proof does not count
-    toward the limit of 16 chains, so expired copies of a renewed delegation cannot hide the valid one.
+  - In a proof set only that proof fails; another valid one still authorizes. When verifying, a proof past its own
+    `expires` does not count toward the limit of 16 chains, so it cannot hide a renewed one.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
-  A null extension member on any delegation, invocation or revocation proof is now `MalformedCapability`, and
-  signing over a parent that carries one throws `CapabilityValidationException`. To migrate, remove the
-  member: the signature does not cover it.
+  A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation
+  request that carries one is refused, and signing over a parent that carries one throws
+  `CapabilityValidationException`. To migrate, remove the member: the signature does not cover it.
 
 ### Changed
 

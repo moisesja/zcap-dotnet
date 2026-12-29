@@ -391,6 +391,38 @@ public class ProofExpiryTests
             outcomes[1].Should().Be(other, "of the proof");
     }
 
+    // Checking an id canonicalizes it, and lapsed chains are not counted. If the ids they list were checked, a set of
+    // junk proofs could buy thousands of those checks where the candidate limit used to stop them.
+    [Fact(DisplayName = "The ancestor ids that a lapsed chain lists are not checked, and still never verify")]
+    public async Task LapsedChain_ListedIdsAreNotChecked()
+    {
+        const string respelled = "HTTPS://proof-expiry.example/ancestor";
+        var (_, first, _, _) = await LinkAsync();
+        var second = await _caps.DelegateCapabilityAsync(first, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1));
+        var third = await _caps.DelegateCapabilityAsync(
+            second, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddHours(1));
+
+        async Task<VerificationResult> VerifyAsync(string expires)
+        {
+            var altered = CapabilityJson.Edit(third, node =>
+            {
+                var chain = node["proof"]!["capabilityChain"]!.AsArray();
+                chain[1] = respelled;
+                var parent = chain[2]!;
+                parent["parentCapability"] = respelled;
+                parent["proof"]!["expires"] = Expires(expires).GetString();
+                parent["proof"]!["capabilityChain"]![1]!["id"] = respelled;
+            });
+            return await Verifier().VerifyCapabilityChainDetailedAsync(altered);
+        }
+
+        (await VerifyAsync("-5")).Outcome.Should().Be(VerificationOutcome.Expired);
+        var live = await VerifyAsync("3600");
+        live.Outcome.Should().Be(VerificationOutcome.CouldNotVerify);
+        live.Message.Should().Contain(respelled).And.Contain(CanonicalIri.RequirementMessage);
+        (await Verifier().VerifyCapabilityChainDetailedAsync(third)).Outcome.Should().Be(VerificationOutcome.Valid);
+    }
+
     // System.Text.Json accepts these bytes when it parses, and throws when the string is read.
     [Theory(DisplayName = "A junk proof whose expires is not valid UTF-8 does not veto a valid one")]
     [InlineData(true)]
