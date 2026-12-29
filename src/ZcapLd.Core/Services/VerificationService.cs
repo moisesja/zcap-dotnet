@@ -1588,7 +1588,7 @@ public class VerificationService : IVerificationService
             {
                 // An ancestor's record that lapses before the leaf does only suspends the chain.
                 if (search.ForRevocation && !await IsRevokedForGoodAsync(lookups, chain[^1].ExpiresAt))
-                    search.OutOfReach.Add(RevocationScope.ForDelegationProof(linkProofs[^1]!));
+                    search.MarkOutOfReach(RevocationScope.ForDelegationProof(linkProofs[^1]!), linkProofs);
                 return VerificationResult.Fail(VerificationOutcome.Revoked,
                     $"Capability '{revoked.CapabilityId}' in the chain has been revoked.");
             }
@@ -1657,6 +1657,16 @@ public class VerificationService : IVerificationService
         /// <summary>The search met a proof past its own <c>expires</c> (or with an unparseable one).</summary>
         public bool HasExpiredProof { get; set; }
 
+        /// <summary>
+        /// Read every capability <see cref="AsSigned"/>, which can give more chains than verification follows. A search
+        /// without this tries the same chains in the same order as verification, and only notes in
+        /// <see cref="HasRespelling"/> that it met something written differently.
+        /// </summary>
+        public bool ReadsAsSigned { get; init; }
+
+        /// <summary>The search met an embedded parent that <see cref="AsSigned"/> changes.</summary>
+        public bool HasRespelling { get; set; }
+
         /// <summary>The search stopped at <see cref="MaxChainCandidates"/>, with chains left.</summary>
         public bool Cut { get; set; }
 
@@ -1668,13 +1678,22 @@ public class VerificationService : IVerificationService
         public Dictionary<RevocationScope, VerificationResult> Unchecked { get; init; } = [];
 
         /// <summary>The scopes of the chains that verify, or may do so later, but are not the revoker's to revoke.</summary>
-        public HashSet<RevocationScope> OutOfReach { get; } = [];
+        public HashSet<RevocationScope> OutOfReach { get; init; } = [];
 
         /// <summary>
         /// The leaf's proofs that name a chain written in a form this verifier refuses to read, and what it refused.
         /// RDFC signs statements, not their spelling, so the same proof may verify in another copy.
         /// </summary>
-        public Dictionary<Proof, CapabilityValidationException> Unread { get; init; } = new(ReferenceEqualityComparer.Instance);
+        public Dictionary<Proof, CapabilityValidationException> Unread { get; } = new(ReferenceEqualityComparer.Instance);
+
+        /// <summary>
+        /// A chain past a proof's own <c>expires</c> does not count: this verifier refuses it in every copy (#176).
+        /// </summary>
+        public void MarkOutOfReach(RevocationScope scope, IReadOnlyList<Proof?> linkProofs)
+        {
+            if (linkProofs.All(proof => proof is null || ReadProofExpiry(proof) == ProofExpiry.NotPassed))
+                OutOfReach.Add(scope);
+        }
 
         public void MarkUnchecked(Proof? leafProof, VerificationResult fault)
         {
@@ -2054,8 +2073,10 @@ public class VerificationService : IVerificationService
                 $"Embedded parent capability ID '{embeddedParent.Id}' does not match parentCapability '{parentId}'.");
         }
 
-        if (search is { ForRevocation: true })
+        if (search is { ReadsAsSigned: true })
             embeddedParent = AsSigned(embeddedParent);
+        else if (search is { ForRevocation: true })
+            search.HasRespelling |= IsRespelled(embeddedParent);
 
         // Every entry before the embedded parent MUST be an ancestor id STRING — never an embedded
         // object (root and ancestors are by reference only), with no duplicates, and the immediate
@@ -3190,24 +3211,31 @@ public class VerificationService : IVerificationService
             //
             // When the proofs name several chains, every verified one is judged and recorded, up to the
             // search limit: a holder could otherwise keep using the capability on a chain that the first
-            // match left alive (#195). The first search follows the proofs that verification follows, so it
-            // finds every chain this verifier could accept. A second one adds the chains that only a proof's
-            // own `expires` keeps it from accepting: a verifier with a slower clock may not agree.
-            // A holder can write what was signed in a way that makes verification refuse a chain or pass over a proof,
-            // and keep the copy that verifies. Both walks read it as signed.
-            capability = AsSigned(capability);
+            // match left alive (#195). The first walk reads the capability as verification does and tries the same
+            // chains in the same order. So whatever verification accepts within its limit, this walk reaches within
+            // the same limit, whatever a holder adds to the copy.
+            // The second walk adds what verification does not follow in this copy but may accept elsewhere: a proof
+            // past its own `expires`, for a verifier with a slower clock, and what was signed but is written in a way
+            // that verification refuses or passes over, for the holder may keep a copy that is not. It can meet many
+            // more chains than the first, and must not be the one that a live chain depends on.
             (List<Capability> Chain, Proof LeafProof)? firstGranted = null;
             var live = new ChainSearch { Controllers = new() };
-            await RecordChainsAsync(live, applyProofExpiry: true);
+            var (faults, outOfReach) = (live.Unchecked, live.OutOfReach); // of both walks
+            await RecordChainsAsync(live, capability);
             var all = live;
-            var (faults, unread) = (live.Unchecked, live.Unread); // of both walks
-            if (live.HasExpiredProof)
+            var asSigned = AsSigned(capability);
+            if (live.HasExpiredProof || live.HasRespelling || !ReferenceEquals(asSigned, capability))
             {
-                all = new ChainSearch { Controllers = live.Controllers, Unchecked = faults, Unread = unread };
-                await RecordChainsAsync(all, applyProofExpiry: false);
+                all = new ChainSearch
+                {
+                    ReadsAsSigned = true, Controllers = live.Controllers, Unchecked = faults, OutOfReach = outOfReach
+                };
+                await RecordChainsAsync(all, asSigned);
             }
 
-            if (firstGranted is { } granted && (live.Cut || all.Cut || faults.Count > 0 || unread.Count > 0))
+            var unread = all.Unread; // the second walk reads every chain of the first again
+            var cut = live.Cut || all.Cut;
+            if (firstGranted is { } granted && (cut || faults.Count > 0 || unread.Count > 0))
                 await RecordCoSignersAsync(granted.Chain, granted.LeafProof);
             if (grants.Count > 0)
                 await CheckUnreadAsync();
@@ -3215,32 +3243,41 @@ public class VerificationService : IVerificationService
             if (grants.Count == 0)
             {
                 // A fault without its exception was logged where it happened.
-                if (WorstFault(faults) is { } cause)
+                var cause = WorstFault(faults);
+                if (cut)
+                    _logger.LogWarning(cause,
+                        "The revocation of {CapabilityId} recorded nothing: none of the first {Limit} delegation chains that its proofs name " +
+                        "is one that the signer may revoke. Send the capability without the extra proofs",
+                        capability.Id, MaxChainCandidates);
+                else if (cause is not null)
                     LogFailedClosed(cause, "AuthorizeRevocationAsync failed closed for capability {CapabilityId}", capability.Id);
                 return (grants, false);
             }
 
+            // Past the limit nothing is known about the remaining chains, so every delegator on the leaf has to be
+            // covered. An expired co-signer that could not be checked counts like any other: a verifier with a slower
+            // clock, or a 6.x one sharing the store, still accepts that proof.
             var omitted = new HashSet<RevocationScope>();
-            foreach (var (scope, _) in faults)
+            foreach (var scope in cut ? faults.Keys.Concat(DelegatorScopes(asSigned)) : faults.Keys)
                 if (!omitted.Contains(scope) && !await IsCoveredAsync(scope))
                     omitted.Add(scope);
             if (omitted.Count > 0)
             {
                 // Always a Warning, even for a parse error: the revoker is authorized by now, and a copy with
                 // only an omitted co-signer's proof stays usable.
-                _logger.LogWarning(
-                    WorstFault(faults.Where(entry => omitted.Contains(entry.Key))),
-                    "The revocation of {CapabilityId} omits a co-signer that could not be checked: {Delegators}",
-                    capability.Id, NamesForLog(omitted));
+                var cause = WorstFault(faults.Where(entry => omitted.Contains(entry.Key)));
+                if (cut)
+                    _logger.LogWarning(cause,
+                        "The revocation of {CapabilityId} omits a co-signer, because the proofs name more than {Limit} delegation chains: " +
+                        "{Delegators}. Send the capability without the extra proofs, or write a record for each delegator that has to be revoked",
+                        capability.Id, MaxChainCandidates, NamesForLog(omitted));
+                else
+                    _logger.LogWarning(cause,
+                        "The revocation of {CapabilityId} omits a co-signer that could not be checked: {Delegators}",
+                        capability.Id, NamesForLog(omitted));
             }
 
-            // An expired co-signer that could not be checked counts like any other: a verifier with a slower clock, or
-            // a 6.x one sharing the store, still accepts that proof. An expired chain that verified but is not the
-            // revoker's to revoke does not count, since this verifier refuses it. Past the limit nothing is known
-            // about the remaining chains, so every delegator on the leaf has to be covered.
-            var complete = omitted.Count == 0 && await AreCoveredAsync(live.OutOfReach) &&
-                (!(live.Cut || all.Cut) || await AreCoveredAsync(DelegatorScopes(capability)));
-            return (grants, complete);
+            return (grants, omitted.Count == 0 && await AreCoveredAsync(outOfReach));
 
             static Exception? WorstFault(IEnumerable<KeyValuePair<RevocationScope, VerificationResult>> faults)
                 => faults.Select(entry => entry.Value).Aggregate((VerificationResult?)null, WorseFault)?.Fault;
@@ -3260,13 +3297,14 @@ public class VerificationService : IVerificationService
                 return true;
             }
 
-            async Task RecordChainsAsync(ChainSearch search, bool applyProofExpiry)
+            async Task RecordChainsAsync(ChainSearch search, Capability leaf)
             {
                 try
                 {
                     await BuildAndVerifyChainAsync(
-                        capability, explicitRoot, applyExpirationCeiling: false, applyCreatedCheck: false,
-                        requireDelegatedExpires: false, applyCaveatPolicy: false, applyProofExpiry, search,
+                        leaf, explicitRoot, applyExpirationCeiling: false, applyCreatedCheck: false,
+                        requireDelegatedExpires: false, applyCaveatPolicy: false,
+                        applyProofExpiry: !search.ReadsAsSigned, search,
                         accept: async (chain, linkProofs) =>
                         {
                             var scope = chain.Count == 1
@@ -3293,7 +3331,7 @@ public class VerificationService : IVerificationService
                             }
 
                             if (unknown is null)
-                                search.OutOfReach.Add(scope);
+                                search.MarkOutOfReach(scope, linkProofs);
                             else
                                 search.MarkUnchecked(scope, new()
                                 {
@@ -3317,7 +3355,7 @@ public class VerificationService : IVerificationService
             // too (#176): a verifier with a slower clock, or a 6.x one sharing the store, still accepts it.
             async Task RecordCoSignersAsync(List<Capability> chain, Proof accepted)
             {
-                var (leaf, parent) = (chain[^1], chain[^2]);
+                var (leaf, parent) = (asSigned, AsSigned(chain[^2])); // as the last walk read them
                 var controllers = new ControllerAnswers { Refused = live.Controllers!.Refused }; // one more try for the others
                 var failures = 0;
                 foreach (var proof in leaf.Proof!.DelegationProofs())
@@ -3395,16 +3433,17 @@ public class VerificationService : IVerificationService
     /// </summary>
     private static Capability AsSigned(Capability capability)
     {
-        var proofs = capability.Proof?.AsSigned();
-        var hasNullAction = capability.AllowedAction?.Any(action => action is null) == true;
-        if (ReferenceEquals(proofs, capability.Proof) && !hasNullAction)
+        if (!IsRespelled(capability))
             return capability;
         var copy = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
-        copy.Proof = proofs;
-        if (hasNullAction)
-            copy.AllowedAction = capability.AllowedAction!.Where(action => action is not null).ToArray();
+        copy.Proof = capability.Proof?.AsSigned();
+        copy.AllowedAction = capability.AllowedAction?.Where(action => action is not null).ToArray();
         return copy;
     }
+
+    /// <summary>Whether <see cref="AsSigned"/> changes <paramref name="capability"/>.</summary>
+    private static bool IsRespelled(Capability capability)
+        => capability.Proof?.IsRespelled == true || capability.AllowedAction?.Contains(null) == true;
 
     /// <summary>Delegators for one log entry. A holder can choose them, so their number and length are bounded.</summary>
     private static string NamesForLog(IReadOnlyCollection<RevocationScope> scopes)

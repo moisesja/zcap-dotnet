@@ -50,6 +50,8 @@ decide.
 - A junk proof beside a valid one, in both positions. The valid one must still pass, unless the junk is unsupported
   content, which refuses the whole capability by design.
 - Enough expired proofs to fill the 16-chain limit before the valid one, at the leaf and in an embedded parent.
+- The same with whatever one path follows and another does not. One junk proof in front, whose embedded parent repeats
+  its own proof 15 times in another spelling, costs verification one chain and a more lenient reader all sixteen.
 - A revoked ancestor re-presented with its proof removed or re-signed, and one revoked under only one co-signer.
 
 **Invocation and revocation**

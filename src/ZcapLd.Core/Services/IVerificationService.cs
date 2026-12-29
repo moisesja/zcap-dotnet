@@ -222,7 +222,8 @@ public interface IVerificationService
     /// a holder keeps; an explicit root limits that to chains ending at it. False can therefore follow a completed
     /// write: when the capability still verifies on a chain that this revoker may not revoke, when a chain
     /// could not be checked, or when a delegator on the capability lies past the 16 chains searched (present
-    /// that delegator's proof on its own).
+    /// that delegator's proof on its own). The chain on which this verifier accepts the presented copy is always
+    /// reached, whatever else a holder added to it.
     /// </para>
     /// <para>
     /// "Could not be checked" is a failed lookup of a signer's key, a controller document or a root (#195), also for

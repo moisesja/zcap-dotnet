@@ -179,7 +179,7 @@ delegating from a delegated capability that has none.
     delegators left out. The same request can be retried. This includes a co-signer whose proof is past its own
     `expires`, which another verifier sharing the store may still accept.
   - The answer is also false when the capability still verifies on a chain that the revoker may not revoke, or
-    when a delegator lies past the 16 chains searched.
+    when a delegator lies past the 16 chains searched. For the latter a Warning says what to do.
   - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,
     and its key is no longer looked up.
   - A signature covers what a proof states, not how the JSON spells it. A holder could respell a co-signer's

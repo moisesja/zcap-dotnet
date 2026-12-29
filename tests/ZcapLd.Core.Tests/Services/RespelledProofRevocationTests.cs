@@ -327,6 +327,172 @@ public class RespelledProofRevocationTests
         (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Revoked);
     }
 
+    public static TheoryData<string, string, int, bool, bool> RespelledCopies()
+    {
+        var data = new TheoryData<string, string, int, bool, bool>();
+        foreach (var shape in new[] { "one parent", "deep" })
+        foreach (var how in new[] { "purpose", "null last" })
+        foreach (var copies in new[] { 14, 15, 16, 40 })
+        foreach (var junkFirst in new[] { true, false })
+        foreach (var ownerRevokes in new[] { true, false })
+            data.Add(shape, how, copies, junkFirst, ownerRevokes);
+        return data;
+    }
+
+    /// <summary>
+    /// A proof that never verifies, in the holder's name. The capability it embeds (for "deep" the one above that) keeps
+    /// its genuine proof and has <paramref name="copies"/> respelled ones as well. Verification follows only the first.
+    /// </summary>
+    private static JsonNode JunkWithRespelledCopies(JsonNode proof, Leaf leaf, string shape, string how, int copies)
+    {
+        var junk = proof.DeepClone();
+        junk["verificationMethod"] = $"{leaf.Holder}#{leaf.Holder.Split(':')[^1]}";
+        var ancestor = junk["capabilityChain"]!.AsArray()[^1]!;
+        if (shape == "deep") ancestor = ancestor["proof"]!["capabilityChain"]!.AsArray()[^1]!;
+        var genuine = ancestor["proof"]!;
+        ancestor["proof"] = new JsonArray([genuine.DeepClone(), .. Enumerable.Range(0, copies).Select(_ =>
+        {
+            var copy = genuine.DeepClone();
+            Respell(copy, how);
+            return copy;
+        })]);
+        return junk;
+    }
+
+    [Theory(DisplayName = "What verification accepts is recorded, however many chains respelled copies add")]
+    [MemberData(nameof(RespelledCopies))]
+    public async Task RespelledCopiesInAJunkProofsParent_DoNotHideTheLiveChain(
+        string shape, string how, int copies, bool junkFirst, bool ownerRevokes)
+    {
+        var leaf = await CoSignedAsync(shape);
+        var presented = CapabilityJson.Edit(leaf.AliceOnly, json =>
+        {
+            var junk = JunkWithRespelledCopies(json["proof"]!, leaf, shape, how, copies);
+            json["proof"] = junkFirst ? new JsonArray(junk, json["proof"]!.DeepClone()) : new JsonArray(json["proof"]!.DeepClone(), junk);
+        });
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
+        _log.Entries.Clear();
+        var fits = copies + 2 <= VerificationService.MaxChainCandidates; // with the two genuine chains
+
+        (await RevokeAsync(presented, ownerRevokes ? leaf.Owner : leaf.Alice)).Should().Be(fits);
+
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+        if (fits)
+            Warnings.Should().BeEmpty();
+        else
+            Warnings.Should().ContainSingle().Which.Should().Contain("more than 16 delegation chains")
+                .And.Contain("Send the capability without the extra proofs").And.Contain("write a record")
+                .And.Contain(leaf.Holder).And.NotContain(leaf.Alice);
+        (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue("the copy without the extra proof is revoked");
+    }
+
+    [Theory(DisplayName = "The same during an outage: the retry records the co-signer, and the trimmed copy completes")]
+    [InlineData("purpose", true)]
+    [InlineData("purpose", false)]
+    [InlineData("null last", true)]
+    [InlineData("null last", false)]
+    public async Task RespelledCopiesDuringAnOutage(string how, bool junkFirst)
+    {
+        var leaf = await CoSignedAsync("one parent");
+        var presented = CapabilityJson.Edit(leaf.Capability, json =>
+        {
+            var (alices, bobs) = (json["proof"]![0]!.DeepClone(), json["proof"]![1]!.DeepClone());
+            var junk = JunkWithRespelledCopies(alices, leaf, "one parent", how, 40);
+            json["proof"] = junkFirst ? new JsonArray(junk, alices, bobs) : new JsonArray(alices, bobs, junk);
+        });
+        _keys.Failures[leaf.Bob] = () => throw new HttpRequestException("down");
+
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeFalse();
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+        Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.Contain(leaf.Holder).And.NotContain(leaf.Alice);
+
+        _keys.Failures.Clear();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeFalse("the junk still names too many chains");
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await RevokeAsync(leaf.Capability, leaf.Alice)).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "When no chain within the limit is the signer's, nothing is recorded and one Warning says why")]
+    public async Task NothingWithinTheLimit_IsLoggedAsAWarning()
+    {
+        var leaf = await CoSignedAsync("one parent");
+        var presented = CapabilityJson.Edit(leaf.AliceOnly, json =>
+        {
+            var junk = json["proof"]!.DeepClone();
+            junk["verificationMethod"] = $"{leaf.Holder}#{leaf.Holder.Split(':')[^1]}";
+            json["proof"] = new JsonArray([
+                .. Enumerable.Range(0, VerificationService.MaxChainCandidates).Select(_ => junk.DeepClone()), json["proof"]!.DeepClone()]);
+        });
+        (await OutcomeAsync(presented)).Should().NotBe(VerificationOutcome.Valid, "verification stops there too");
+        _log.Entries.Clear();
+
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain("recorded nothing").And.Contain("Send the capability without the extra proofs");
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Valid);
+        (await RevokeAsync(leaf.AliceOnly, leaf.Alice)).Should().BeTrue();
+    }
+
+    [Theory(DisplayName = "A respelled proof on a chain that is not the revoker's withholds success")]
+    [InlineData("purpose")]
+    [InlineData("null last")]
+    [InlineData("parent purpose")]
+    public async Task RespelledProofOutOfReach_WithholdsSuccess(string how)
+    {
+        var leaf = await CoSignedAsync("two parents");
+        var presented = CapabilityJson.Edit(leaf.Capability, json => Respell(json["proof"]![1]!, how));
+
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeFalse("Bob's chain is not Alice's to revoke");
+
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+        (await RevokeAsync(presented, leaf.Owner)).Should().BeTrue();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    // Verification does not read a chain entry of this type, but it serializes to the JSON that Bob signed.
+    [Theory(DisplayName = "A co-signer whose chain was set in code as JSON nodes is recorded")]
+    [InlineData("root")]
+    [InlineData("one parent")]
+    [InlineData("deep")]
+    public async Task ChainOfJsonNodes_IsReadAsSigned(string shape)
+    {
+        var leaf = await CoSignedAsync(shape);
+        var presented = CapabilityJson.Parse(CapabilityJson.Serialize(leaf.Capability));
+        var bobs = presented.Proof!.Values[1];
+        bobs.CapabilityChain = bobs.CapabilityChain!.Select(entry => (object)JsonSerializer.SerializeToNode(entry, ZcapJsonOptions.Default)!).ToArray();
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeTrue();
+
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    // The walk stops before Bob, and his copy of the parent differs from Alice's by the null.
+    [Fact(DisplayName = "A co-signer past the limit whose parent copy differs is named, not recorded")]
+    public async Task RespelledParentPastTheLimit_IsNamed()
+    {
+        var leaf = await CoSignedAsync("deep");
+        var presented = CapabilityJson.Edit(leaf.Capability, json =>
+        {
+            var (alices, bobs) = (json["proof"]![0]!.DeepClone(), json["proof"]![1]!.DeepClone());
+            var junk = alices.DeepClone();
+            junk["verificationMethod"] = $"{leaf.Holder}#{leaf.Holder.Split(':')[^1]}";
+            Respell(bobs, "parent action null");
+            json["proof"] = new JsonArray([
+                alices, .. Enumerable.Range(0, VerificationService.MaxChainCandidates).Select(_ => junk.DeepClone()), bobs]);
+        });
+
+        (await RevokeAsync(presented, leaf.Alice)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob);
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+        (await RevokeAsync(leaf.Capability, leaf.Alice)).Should().BeTrue();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
     // Only the second walk, which follows expired proofs, meets this one.
     [Theory(DisplayName = "An expired co-signer on a chain that cannot be read withholds success")]
     [InlineData(true)]

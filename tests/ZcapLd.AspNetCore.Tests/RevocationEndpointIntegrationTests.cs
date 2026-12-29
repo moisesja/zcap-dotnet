@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -161,6 +162,38 @@ public sealed class RevocationEndpointIntegrationTests
 
         Task<bool> RevokedAsync(string delegator) => host.Services.GetRequiredService<IRevocationService>()
             .IsRevokedAsync(grant.Id, RevocationScope.Delegated(delegator));
+    }
+
+    // A holder adds a proof that never verifies, on a parent that repeats its own proof in another spelling. The copy
+    // still verifies, so its genuine chain has to be recorded (#195).
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Post_ManyRespelledCopiesInAJunkProof_StillRevokesTheGenuineChain(bool junkFirst)
+    {
+        var client = new Client();
+        var (owner, alice, holder) = (client.Did.GenerateDidKey(), client.Did.GenerateDidKey(), client.Did.GenerateDidKey());
+        var root = await client.Capabilities.CreateRootCapabilityAsync(owner, $"https://example.com/respelled/{Guid.NewGuid()}");
+        _factory.RootResolver.Register(root);
+        var http = _factory.CreateClient();
+        var parent = await client.Capabilities.DelegateCapabilityAsync(root, alice, new[] { "read" }, DateTime.UtcNow.AddDays(2), owner);
+        var grant = await client.Capabilities.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var json = JsonSerializer.SerializeToNode(grant, ZcapJsonOptions.Default)!;
+        var genuine = json["proof"]!.DeepClone();
+        var junk = genuine.DeepClone();
+        junk["verificationMethod"] = await client.Did.GetVerificationMethodAsync(holder);
+        var embedded = junk["capabilityChain"]!.AsArray()[^1]!;
+        var respelled = embedded["proof"]!.DeepClone();
+        respelled["proofPurpose"] = "https://w3id.org/security#capabilityDelegationMethod";
+        embedded["proof"] = new JsonArray([embedded["proof"]!.DeepClone(), .. Enumerable.Range(0, 40).Select(_ => respelled.DeepClone())]);
+        json["proof"] = junkFirst ? new JsonArray(junk, genuine) : new JsonArray(genuine, junk);
+        var presented = json.Deserialize<Capability>(ZcapJsonOptions.Default)!;
+
+        var request = await client.Signing.SignRevocationAsync(grant.Id, owner, grant.InvocationTarget);
+        (await PostRevocationAsync(http, grant.Id, presented, request)).StatusCode.Should().Be(HttpStatusCode.Forbidden, "the junk was not covered");
+        (await IsRevokedAsync(Host.TestServer, grant.Id, RevocationScope.Delegated(alice))).Should().BeTrue();
+
+        (await PostRevocationAsync(http, grant.Id, grant, request)).StatusCode.Should().Be(HttpStatusCode.OK, "the same request with the genuine copy");
     }
 
     [Fact]

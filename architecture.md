@@ -443,12 +443,19 @@ A successful signed revocation means that the presented capability no longer ver
 verifier, whichever of its proofs a holder keeps (#195). The proofs of a leaf can name different
 copies of its parent, so the revocation walks every chain that verification would follow, not
 only the first that matches, and judges the revoker on each: controlling a link of one chain
-gives no authority over a chain that another delegator closed. A second walk, only when a proof
-is past its own `expires`, adds the chains that a verifier with a slower clock might still
-accept. Each walk stops after the usual 16 chains. If a walk was cut short, a check failed or a
-chain could not be read, one more pass takes the leaf's other proofs that name the first granted
-chain, embedded parent included, and stops after 16 failures. The call returns false, keeps what
-it recorded and does not consume the nonce when:
+gives no authority over a chain that another delegator closed.
+
+The first walk reads the copy exactly as verification does and tries the same chains in the same
+order. That gives the rule to keep: whatever verification accepts within its limit of 16 chains, the
+revocation reaches within the same limit, whatever a holder adds to the copy. A second walk, with its
+own limit, adds what verification does not follow in this copy but may accept elsewhere. It runs only
+when the first met a proof past its own `expires`, which a verifier with a slower clock might still
+accept, or something written differently from the way it was signed (see below). Such proofs can add
+any number of chains, so a live chain must never depend on that walk.
+
+If a walk was cut short, a check failed or a chain could not be read, one more pass takes the leaf's
+other proofs that name the first granted chain, embedded parent included, and stops after 16
+failures. The call returns false, keeps what it recorded and does not consume the nonce when:
 
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
   lapses before the capability expires;
@@ -457,9 +464,8 @@ it recorded and does not consume the nonce when:
   delegator's scope. Only a record in that scope settles it, from another proof of the same
   signer, from an earlier call or from an operator, because the store key has no chain in it: the
   record then covers every chain that signer closed. A refusal on another chain settles nothing,
-  since it was judged against another parent. One Warning per call names the delegators left out;
-- a walk was cut short, the one for expired proofs included, and a delegator on the leaf is not
-  recorded;
+  since it was judged against another parent;
+- either walk was cut short, and a delegator on the leaf is not recorded;
 - a proof names a chain that this verifier refuses to read, and its signature verifies or its key
   cannot be looked up. RDFC signs statements, not their spelling, so a holder can write a genuine
   proof in a form that is refused (the root reference as an object, an embedded parent without its
@@ -468,10 +474,15 @@ it recorded and does not consume the nonce when:
   genuine proof with a member added that no context defines: the copy then says no more about that
   signer than one from which the proof was removed.
 
-Two spellings need no such rule, because a revocation reads them the way they were signed: a
+Two spellings need no such rule, because the second walk reads them the way they were signed: a
 delegation purpose written as an IRI, and a null in a `capabilityChain` or an `allowedAction`, which
 RDFC drops. Verification passes over the first and refuses the others. To attenuation, a null among
-the parent's actions looks like an action that the grandparent does not allow.
+the parent's actions looks like an action that the grandparent does not allow. The same walk reads a
+chain entry of a type that only code can set, such as a `JsonNode`, as the JSON it stands for.
+
+One Warning per call names the delegators left out for a failed lookup, an unreadable chain or the
+limit, and for the limit it also says what to do. If the limit is reached and nothing could be recorded,
+a Warning says that instead.
 
 A proof that can never verify does not count, or a junk proof whose host never answers would keep
 a revocation from succeeding. So a revocation asks the controllers of the parent, which is
@@ -479,8 +490,9 @@ verified by then, before it looks up the signer's key, where verification checks
 first. A holder who wants a `false` can still get one, because each of these might be genuine: a
 forged proof under the name of a listed controller, while that controller cannot be reached; the
 same under a copy of the parent that the holder delegated from another capability of their own,
-with a controller they chose; a proof on a chain that cannot be read. Everything else is recorded
-in each case, and the copy without that proof can be revoked.
+with a controller they chose; a proof on a chain that cannot be read; more chains than the limit.
+The chain on which verification accepts the copy is recorded in each case, and so is everything else
+that could be checked. The copy without that proof can be revoked.
 
 What is an answer and what is a fault follows the resolver contracts: a resolver that reports an
 outage as `notFound` lets the revocation succeed without that co-signer. An answer holds for that

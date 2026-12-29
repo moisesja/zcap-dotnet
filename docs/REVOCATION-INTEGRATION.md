@@ -100,7 +100,10 @@ status does not tell these cases apart; the log does.
   object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it.
-- **More than 16 chains.** Send the capability in parts, each with some of the proofs.
+- **More than 16 chains.** The Warning says so and names the delegators that are not recorded. A chain that
+  verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
+  parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
+  for it, as above.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
 verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of

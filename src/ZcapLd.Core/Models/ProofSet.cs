@@ -96,20 +96,14 @@ public sealed class ProofSet
     /// This set with every proof written the way verification reads it; the same instance when nothing changes. RDFC
     /// drops a null in an array, and signs the same statement for a purpose written as <c>capabilityDelegation</c> or
     /// as the IRI that term stands for. So a holder can respell a co-signer's proof, and verification then refuses its
-    /// chain or passes over it (#195). No supported context defines a prefix or another term for the IRI. These proofs
-    /// come last, so that they cannot use up a search limit before the ones that verification accepts.
+    /// chain or passes over it (#195). No supported context defines a prefix or another term for the IRI. A chain entry
+    /// of a type that verification does not read, such as a <c>JsonNode</c> set in code, becomes the JSON that was
+    /// signed. Verification may follow fewer proofs of the original set, so the two are not interchangeable under a
+    /// search limit.
     /// </summary>
     internal ProofSet AsSigned()
     {
-        if (!_values.Any(IsRespelled))
-            return this;
-        return new ProofSet([.. _values.Where(p => !IsRespelled(p)), .. _values.Where(IsRespelled).Select(Respell)], isArrayForm: true);
-
-        static bool HasPurposeIri(Proof proof) => string.Equals(proof.ProofPurpose, CapabilityDelegationIri, StringComparison.Ordinal);
-
-        static bool IsNull(object? entry) => entry is null or JsonElement { ValueKind: JsonValueKind.Null };
-
-        static bool IsRespelled(Proof proof) => HasPurposeIri(proof) || proof.CapabilityChain?.Any(IsNull) == true;
+        return IsRespelled ? new ProofSet([.. _values.Select(proof => IsRespelledProof(proof) ? Respell(proof) : proof)], IsArrayForm) : this;
 
         static Proof Respell(Proof proof)
         {
@@ -117,10 +111,22 @@ public sealed class ProofSet
             var copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToElement(proof, typeInfo), typeInfo)!;
             if (HasPurposeIri(copy))
                 copy.ProofPurpose = CapabilityDelegationPurpose;
-            copy.CapabilityChain = copy.CapabilityChain?.Where(entry => !IsNull(entry)).ToArray();
+            copy.CapabilityChain = copy.CapabilityChain?.Where(IsReadable).ToArray();
             return copy;
         }
     }
+
+    /// <summary>Whether <see cref="AsSigned"/> changes a proof of this set.</summary>
+    internal bool IsRespelled => _values.Any(IsRespelledProof);
+
+    private static bool IsRespelledProof(Proof proof)
+        => HasPurposeIri(proof) || proof.CapabilityChain?.All(IsReadable) == false;
+
+    private static bool HasPurposeIri(Proof proof)
+        => string.Equals(proof.ProofPurpose, CapabilityDelegationIri, StringComparison.Ordinal);
+
+    private static bool IsReadable(object? entry)
+        => entry is string or Capability or JsonElement { ValueKind: not JsonValueKind.Null };
 
     /// <summary>The first <c>capabilityDelegation</c> proof, or null if none.</summary>
     public Proof? FirstDelegationProof() =>
