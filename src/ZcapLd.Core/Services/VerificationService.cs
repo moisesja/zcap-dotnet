@@ -710,7 +710,16 @@ public class VerificationService : IVerificationService
     /// could be replayed against this endpoint (confused deputy). The verifier also requires the
     /// application document's <c>@context</c> to bind the invocation terms (see the core).
     /// </para>
+    /// <para>
+    /// The document's <c>id</c> is the replay nonce. It must be the only node in the signed statements that
+    /// no other node refers to; a document whose id the signature does not single out that way is
+    /// <see cref="VerificationOutcome.MalformedCapability"/>.
+    /// </para>
     /// </summary>
+    /// <remarks>
+    /// An application that acts on the document's body must read what the signature does and does not cover:
+    /// see the remarks on <see cref="IVerificationService.VerifyCapabilityInvocationAsync(JsonObject, string, IReadOnlyCollection{string})"/>.
+    /// </remarks>
     /// <param name="securedDocument">The application document and its invocation proof.</param>
     /// <param name="expectedAction">The action the relying party authorizes; must equal the proof's
     /// <c>capabilityAction</c> exactly.</param>
@@ -812,6 +821,7 @@ public class VerificationService : IVerificationService
 
             // The document id is the replay nonce (step 11). A relative or non-normalized id is not
             // what RDFC signs, so a captured invocation could be replayed under a new nonce (#157).
+            // Step 8a checks that the signature binds this id to this document.
             var nonce = TryGetDocId(securedDocument);
             if (string.IsNullOrEmpty(nonce))
                 return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
@@ -927,6 +937,13 @@ public class VerificationService : IVerificationService
             if (await VerifyInvocationProofAsync(applicationDocument, proof) is { IsValid: false } signatureFailure)
                 return signatureFailure;
 
+            // 8a. SECURITY (replay): the signature covers the document's statements, not which node the JSON
+            // puts at the top, so the same signature also verifies with the signed node moved into @included
+            // under a new id. Accept only the id the signed statements single out (GHSA-g6wg-665g-gvxc).
+            if (!_legacyProofCrypto.IsDocumentRoot(applicationDocument, proof, nonce))
+                return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
+                    $"Secured invocation document id {SignedDocumentRoot.RequirementMessage}.");
+
             // 9. The invoker's verificationMethod must be authorized for capabilityInvocation by the
             // invoked capability's controller.
             if (!await IsControllerAuthorizedAsync(
@@ -940,7 +957,7 @@ public class VerificationService : IVerificationService
                 return expiredMeanwhile;
 
             // 11. Replay protection keyed on the application document id (the spec's invocation id /
-            // nonce), validated as a signed, normalized IRI before step 1a.
+            // nonce), a normalized IRI (before step 1a) that the signature binds to this document (step 8a).
             if (await _nonceStore.TryMarkAsUsedAsync(nonce, DateTime.UtcNow.Add(_nonceWindow)))
                 return VerificationResult.Fail(VerificationOutcome.Replayed,
                     "Invocation nonce has already been used within the replay window.");

@@ -315,7 +315,21 @@ public interface IVerificationService
     /// (this binding prevents a confused-deputy replay of an invocation signed over a different
     /// capability). See <see cref="VerifyCapabilityInvocationDetailedAsync(JsonObject, string, IReadOnlyCollection{string}, IReadOnlyCollection{string}, Capability)"/>
     /// for structured results and root pinning.
+    /// <para>
+    /// The document's <c>id</c> is the replay nonce, and must be the only node in the signed statements that
+    /// no other node refers to.
+    /// </para>
     /// </summary>
+    /// <remarks>
+    /// The signature covers the document's statements, not its JSON. After <c>Valid</c>, a member at the top
+    /// level that has a value is a signed statement about <c>id</c>, in the vocabulary of the presented
+    /// <c>@context</c>. Nothing else about the layout is signed. Whoever relays the document can move a
+    /// member out of sight (<c>@included</c>, <c>@nest</c>), add one without a value (<see langword="null"/>,
+    /// <c>[]</c>, <c>[null]</c>, an empty <c>@set</c>), reorder or repeat array items, and rename members
+    /// through another <c>@context</c>, also one inside a nested object. An application that acts on the
+    /// body must therefore refuse a document that lacks a member it needs, compare <c>@context</c> with the
+    /// one its clients send, and refuse a nested <c>@context</c>. Otherwise rely on the action and target only.
+    /// </remarks>
     Task<bool> VerifyCapabilityInvocationAsync(
         JsonObject securedDocument, string expectedAction, IReadOnlyCollection<string> expectedTargets);
 

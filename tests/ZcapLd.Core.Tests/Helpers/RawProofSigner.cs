@@ -57,6 +57,33 @@ internal static class RawProofSigner
     }
 
     /// <summary>
+    /// Signs a Data Integrity invocation document that <c>SigningService</c> refuses because the signature
+    /// would not bind its id. DataProofs canonicalizes such a document, so this uses the production payload.
+    /// </summary>
+    public static async Task<JsonObject> SignDocumentAsync(
+        InMemoryDidProvider keys, JsonObject document, InvocationCapability capability, string action, string target, string signerDid)
+    {
+        var key = await keys.ResolvePublicKeyAsync(signerDid);
+        var proofType = await ProofTypeForAsync(keys, signerDid);
+        var proof = new Proof
+        {
+            Type = proofType,
+            Created = ZcapTimestamps.Format(DateTime.UtcNow),
+            ProofPurpose = Proof.CapabilityInvocationPurpose,
+            VerificationMethod = await keys.GetVerificationMethodAsync(signerDid),
+            Capability = capability,
+            CapabilityAction = action,
+            InvocationTarget = target,
+            ProofValue = string.Empty,
+        };
+        proof.ProofValue = await new LegacyProofCrypto().CreateProofValueAsync(document, proof,
+            new DidSignerAdapter(keys, signerDid, ResolvedKeyTypeMap.ToNetCryptoKeyType(key.KeyType), proofType, key.PublicKeyBytes));
+        var secured = document.DeepClone().AsObject();
+        secured["proof"] = JsonSerializer.SerializeToNode(proof, ZcapJsonOptions.Default);
+        return secured;
+    }
+
+    /// <summary>
     /// Signs a Data Integrity invocation: the proof alone carries the capability, action and target.
     /// <paramref name="extraContext"/> is one more context the invoker puts on the application document.
     /// </summary>

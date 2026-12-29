@@ -97,6 +97,15 @@ internal sealed class LegacyProofCrypto
         return suite.VerifyProof(document, diProof, publicKey).Verified;
     }
 
+    /// <summary>
+    /// True when the statements a signature over <paramref name="documentWithoutProof"/> covers make
+    /// <paramref name="id"/> the document's only root (see <see cref="SignedDocumentRoot"/>). Checks no
+    /// signature: call it with the same arguments after <see cref="Verify"/> has succeeded, so it reads
+    /// signed statements and an unsigned document costs no second canonicalization.
+    /// </summary>
+    public bool IsDocumentRoot(object documentWithoutProof, Proof proof, string id)
+        => SignedDocumentRoot.Is(id, _rdfCanonicalizer.CanonicalizeJsonLd(BuildDocumentElement(documentWithoutProof, proof)));
+
     private ICryptosuite? Resolve(string? proofType)
     {
         if (string.IsNullOrEmpty(proofType))

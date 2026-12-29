@@ -208,8 +208,11 @@ public class SigningService : ISigningService
     /// <param name="signerDid">The invoking controller's signer.</param>
     /// <param name="applicationDocument">Optional JSON-LD application payload to invoke against. When
     /// <see langword="null"/>, a minimal default request document is generated. A supplied document MUST
-    /// carry an <c>@context</c> containing <c>https://w3id.org/zcap/v1</c> and the signing suite context,
-    /// and MUST expand to a non-empty RDF dataset (e.g. carry an <c>id</c> + an absolute-IRI <c>type</c>).</param>
+    /// carry an <c>@context</c> containing <c>https://w3id.org/zcap/v1</c> and the signing suite context, and
+    /// an <c>id</c> with at least one property (e.g. an absolute-IRI <c>type</c>). The id is the replay nonce,
+    /// so it must be the only node of the document that no other node refers to: a second top-level node
+    /// (<c>@included</c>) or a nested reference back to the id is refused, as the verifier would refuse it.</param>
+    /// <exception cref="CapabilityValidationException">The document's id is not one the signature binds.</exception>
     public Task<JsonObject> SignCapabilityInvocationAsync(
         InvocationCapability capability,
         string capabilityAction,
@@ -250,7 +253,8 @@ public class SigningService : ISigningService
         if (!CanonicalIri.IsSignedTarget(invocationTarget))
             throw new CapabilityValidationException($"The invocation target {CanonicalIri.TargetMessage}.");
         var document = BuildInvocationRequestDocument(applicationDocument, suite.ContextUrl);
-        if (!CanonicalIri.IsCanonical(TryGetString(document, "id")))
+        var documentId = TryGetString(document, "id");
+        if (!CanonicalIri.IsCanonical(documentId))
             throw new CapabilityValidationException(
                 $"The invocation document id is the replay nonce and {CanonicalIri.RequirementMessage}.");
 
@@ -271,6 +275,10 @@ public class SigningService : ISigningService
         var didSigner = CreateLegacySigner(signerDid, resolvedKey, suite.ProofType);
         proof.ProofValue = await _legacyProofCrypto.CreateProofValueAsync(document, proof, didSigner);
         ConfirmSignature(document, proof, resolvedKey);
+        // The verifier's own check, so an issuer learns of a document it would refuse here and not there.
+        if (!_legacyProofCrypto.IsDocumentRoot(document, proof, documentId))
+            throw new CapabilityValidationException(
+                $"The invocation document id is the replay nonce and {SignedDocumentRoot.RequirementMessage}.");
 
         var secured = document.DeepClone()!.AsObject();
         secured["proof"] = JsonSerializer.SerializeToNode(proof, ZcapJsonOptions.TypeInfo<Proof>());
@@ -280,8 +288,8 @@ public class SigningService : ISigningService
     /// <summary>
     /// Builds the JSON-LD application document a Path-A invocation signs. A supplied document is used
     /// as-is (the caller owns its contents). The generated default carries the zcap + suite contexts and
-    /// an <c>id</c> + absolute-IRI <c>type</c> — both required because the JSON-LD canonicalizer rejects
-    /// a document that expands to an empty RDF dataset (it would otherwise have no triples to sign).
+    /// an <c>id</c> + absolute-IRI <c>type</c> — both required because the signature binds an id only
+    /// through a statement about it: a document that is only an <c>id</c> has no triples to sign.
     /// </summary>
     private static JsonObject BuildInvocationRequestDocument(JsonObject? applicationDocument, string suiteContextUrl)
     {
