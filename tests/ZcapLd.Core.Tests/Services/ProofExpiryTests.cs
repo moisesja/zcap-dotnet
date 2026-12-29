@@ -866,6 +866,7 @@ public class ProofExpiryTests
     }
 
     // Two copies of one parent, each with its own controller, so the two proofs name different chains.
+    // The call reports no success, because the capability still verifies on the other chain.
     [Theory(DisplayName = "The signer of an expired proof can revoke it beside a valid proof on another chain")]
     [InlineData("-5")]
     [InlineData(Garbage)]
@@ -887,9 +888,10 @@ public class ProofExpiryTests
         (await verifier.VerifyCapabilityChainDetailedAsync(Wire(leaf))).Outcome.Should().Be(VerificationOutcome.Valid);
 
         (await verifier.RevokeCapabilityAsync(Wire(leaf), await _signing.SignRevocationAsync(leaf.Id, lapsedSigner, leaf.InvocationTarget)))
-            .Should().BeTrue();
+            .Should().BeFalse();
 
         (await verifier.IsCapabilityRevokedAsync(leaf.Id, RevocationScope.Delegated(lapsedSigner))).Should().BeTrue();
+        (await verifier.IsCapabilityRevokedAsync(leaf.Id, RevocationScope.Delegated(liveSigner))).Should().BeFalse();
     }
 
     [Theory(DisplayName = "A revocation request past its own expires is refused and records nothing")]

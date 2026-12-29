@@ -211,9 +211,17 @@ public interface IVerificationService
     /// signed the delegation proof its verified chain followed, and for each co-signer of the same
     /// chain; that is the scope every verifier looks a link up under. A forged copy of the id under
     /// another chain is signed by someone else and lands in that signer's scope, where no genuine chain
-    /// looks. Only the chain the request presents is revoked; a capability that also verifies on another
-    /// chain is revoked there by presenting that chain. If the proofs name several chains, the first on which
-    /// the revoker may revoke is taken, even one whose proof is past its own <c>expires</c> (#176).
+    /// looks. Only the chains the request presents are revoked; a capability that also verifies on another
+    /// chain is revoked there by presenting that chain.
+    /// </para>
+    /// <para>
+    /// If the proofs name several chains (different copies of a parent), every chain on which the revoker
+    /// may revoke is recorded, including one past a proof's own <c>expires</c> (#176). <b>True means that
+    /// the presented capability no longer verifies on this verifier</b>, whichever of its proofs a holder
+    /// keeps; an explicit root limits that to chains ending at it. False can therefore follow a completed
+    /// write: when the capability still verifies on a chain that this revoker may not revoke, when a chain
+    /// could not be checked (retry the same request), or when a delegator on the capability lies past the
+    /// 16 chains searched (present that delegator's proof on its own).
     /// </para>
     /// <para>
     /// Consequences of scoping: a capability co-signed by several co-controllers of its parent, presented
@@ -234,7 +242,8 @@ public interface IVerificationService
     /// </remarks>
     /// <param name="capability">The capability to revoke, with its full delegation chain.</param>
     /// <param name="signedRevocation">The signed request from <see cref="ISigningService.SignRevocationAsync"/>.</param>
-    /// <returns>True if authenticated, authorized, fresh, recorded and not replayed; otherwise false.</returns>
+    /// <returns>True if authenticated, authorized, fresh, recorded for every chain on which the capability
+    /// could still verify, and not replayed; otherwise false.</returns>
     /// <exception cref="ArgumentNullException">Capability or signedRevocation is null.</exception>
     Task<bool> RevokeCapabilityAsync(Capability capability, Invocation signedRevocation);
 

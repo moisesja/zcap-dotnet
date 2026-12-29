@@ -1605,6 +1605,12 @@ public class VerificationService : IVerificationService
         public HashSet<Capability> Validated { get; } = new(ReferenceEqualityComparer.Instance);
         public HashSet<string> RefusedControllers { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>A candidate was left unexamined, or could not be checked because of a fault.</summary>
+        public bool Inconclusive { get; set; }
+
+        /// <summary>The search met a proof past its own <c>expires</c> (or with an unparseable one).</summary>
+        public bool HasExpiredProof { get; set; }
+
         public string LinkKey(Capability child, Proof proof, Capability parent)
             => $"{ContentKey(child)}|{ContentKey(proof)}|{ContentKey(parent)}";
 
@@ -1635,8 +1641,8 @@ public class VerificationService : IVerificationService
     private async Task<(VerificationResult Result, List<Capability>? Chain)> BuildAndVerifyChainAsync(
         Capability capability, Capability? explicitRoot, bool applyExpirationCeiling = true,
         bool applyCreatedCheck = true, bool requireDelegatedExpires = true, bool applyCaveatPolicy = true,
-        bool applyProofExpiry = true,
-        Func<List<Capability>, IReadOnlyList<Proof?>, ChainSearch, Task<bool>>? accept = null)
+        bool applyProofExpiry = true, ChainSearch? search = null,
+        Func<List<Capability>, IReadOnlyList<Proof?>, Task<bool>>? accept = null)
     {
         VerificationResult? lastResult = null;
         VerificationResult? lapsed = null;
@@ -1644,7 +1650,7 @@ public class VerificationService : IVerificationService
         VerificationResult? revoked = null;
         VerificationResult? fault = null;
         var examined = 0;
-        var search = new ChainSearch();
+        search ??= new ChainSearch();
         await foreach (var candidate in ExtendChainAsync(
                            capability, [], [], expectedRootId: null, requiredChainIds: null, explicitRoot, search,
                            applyProofExpiry))
@@ -1657,8 +1663,11 @@ public class VerificationService : IVerificationService
             }
 
             if (++examined > MaxChainCandidates)
+            {
+                search.Inconclusive = true;
                 return (revoked ?? fault ?? VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
                     $"None of the first {MaxChainCandidates} chains named by the capability's delegation proofs verified."), null);
+            }
 
             if (candidate.BuildFailure is { } failure)
             {
@@ -1669,12 +1678,13 @@ public class VerificationService : IVerificationService
             var result = await VerifyBuiltChainAsync(
                 candidate.Chain, candidate.LinkProofs, search, applyExpirationCeiling, applyCreatedCheck,
                 requireDelegatedExpires, applyCaveatPolicy, applyProofExpiry);
-            if (result.IsValid && (accept is null || await accept(candidate.Chain, candidate.LinkProofs, search)))
+            if (result.IsValid && (accept is null || await accept(candidate.Chain, candidate.LinkProofs)))
                 return (result, candidate.Chain);
             if (result.Outcome == VerificationOutcome.Revoked)
                 revoked ??= result;
             else if (result.Outcome == VerificationOutcome.CouldNotVerify)
                 fault = WorseFault(fault, result);
+            search.Inconclusive |= result.Outcome == VerificationOutcome.CouldNotVerify;
             (lastFailure, lastResult) = (null, result.IsValid
                 ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "The verified chain was not accepted.")
                 : result);
@@ -1802,6 +1812,7 @@ public class VerificationService : IVerificationService
                     live.Add(proof);
             }
 
+            search.HasExpiredProof |= lapsed is not null;
             if (live.Count == 0)
             {
                 yield return new ChainCandidate([], [], null, lapsed);
@@ -2751,7 +2762,8 @@ public class VerificationService : IVerificationService
     /// </remarks>
     /// <param name="capability">The capability to revoke, with its full delegation chain (for authorization).</param>
     /// <param name="signedRevocation">The signed revocation request (see <see cref="ISigningService.SignRevocationAsync"/>).</param>
-    /// <returns>True if authenticated, authorized, fresh, and recorded; otherwise false.</returns>
+    /// <returns>True if authenticated, authorized, fresh, and recorded for every chain on which the
+    /// capability could still verify; otherwise false.</returns>
     /// <exception cref="ArgumentNullException">Capability or signedRevocation is null.</exception>
     public Task<bool> RevokeCapabilityAsync(Capability capability, Invocation signedRevocation)
         => RevokeCapabilityInternalAsync(capability, signedRevocation, explicitRoot: null);
@@ -2821,9 +2833,10 @@ public class VerificationService : IVerificationService
             }
 
             // AUTHORIZE: the authenticated verificationMethod must control the capability or an
-            // ancestor. AuthorizeRevocationAsync verifies the chain first (fail-closed) and names the
-            // scopes the record is written in (#158).
-            if (await AuthorizeRevocationAsync(capability, proof.VerificationMethod, explicitRoot) is not { } grant)
+            // ancestor. AuthorizeRevocationAsync verifies each chain first (fail-closed) and names the
+            // scopes the records are written in (#158).
+            var (grants, complete) = await AuthorizeRevocationAsync(capability, proof.VerificationMethod, explicitRoot);
+            if (grants.Count == 0)
                 return false;
 
             // Record the revocation durably BEFORE consuming the replay nonce. If the store write
@@ -2835,8 +2848,20 @@ public class VerificationService : IVerificationService
             // Those scopes still come from a chain the signer may revoke. (INonceStore has no release
             // primitive, so reordering is the minimal robust fix.)
             var revokerDid = RevocationScope.DelegatorOf(proof.VerificationMethod);
-            if (!await RevokeCapabilityCoreAsync(capability.Id, grant, revokerDid, reason, metadata))
+            foreach (var grant in grants)
+                if (!await RevokeCapabilityCoreAsync(capability.Id, grant, revokerDid, reason, metadata))
+                    return false;
+
+            // Success means that the capability no longer verifies here (#195). When it still might, on a
+            // chain this revoker may not revoke or one that could not be checked, what was recorded stands
+            // and the nonce stays unconsumed, so the same request can be retried after a fault.
+            if (!complete)
+            {
+                _logger.LogDebug(
+                    "Revocation of {CapabilityId} recorded {Count} chain(s), but the capability may still verify on another",
+                    capability.Id, grants.Count);
                 return false;
+            }
 
             // Replay protection (nonce = request id): consumed only after the durable write
             // succeeded. A replayed id still returns false here, without undoing what it wrote.
@@ -2886,17 +2911,20 @@ public class VerificationService : IVerificationService
     private sealed record RevocationGrant(string RootCapabilityId, IReadOnlyList<RevocationScope> Scopes);
 
     /// <summary>
-    /// The grant when <paramref name="verificationMethod"/> may revoke <paramref name="capability"/> —
-    /// i.e. it controls the capability or any ancestor in its delegation chain — otherwise null.
-    /// Cryptographically verifies the chain before trusting any controller fields; a forged or invalid
-    /// chain yields null. A root is authorized against the trusted root (explicit or resolved), never the
+    /// One grant for each chain of <paramref name="capability"/> that <paramref name="verificationMethod"/>
+    /// may revoke — i.e. on which it controls the capability or any ancestor — and whether they cover every
+    /// chain this verifier could still accept (#195). Authority is judged per chain: controlling a link of
+    /// one never revokes another. Cryptographically verifies a chain before trusting any controller fields;
+    /// a forged or invalid chain yields no grant. A root is authorized against the trusted root (explicit or resolved), never the
     /// caller's copy, and an explicit root admits only itself as a revocable root.
     /// <paramref name="verificationMethod"/> is the authenticated proof verification method (or a
     /// bare DID); authentication is performed by the caller.
     /// </summary>
-    private async Task<RevocationGrant?> AuthorizeRevocationAsync(
+    private async Task<(IReadOnlyList<RevocationGrant> Grants, bool Complete)> AuthorizeRevocationAsync(
         Capability capability, string verificationMethod, Capability? explicitRoot)
     {
+        var grants = new List<RevocationGrant>();
+        bool IsGranted(RevocationScope scope) => grants.Any(grant => grant.Scopes.Contains(scope));
         try
         {
             // A root is a trust anchor and is never taken from the request. Whether the id names a root
@@ -2922,7 +2950,7 @@ public class VerificationService : IVerificationService
                 if (explicitRoot is not null &&
                     !string.Equals(trustedRoot.Id, explicitRoot.Id, StringComparison.Ordinal))
                 {
-                    return null;
+                    return ([], false);
                 }
 
                 // Binds the trusted root to the id (and, for the standard form, to its encoded target).
@@ -2934,7 +2962,7 @@ public class VerificationService : IVerificationService
                 // The "urn" scheme and the "zcap" namespace are case-insensitive (RFC 8141), so
                 // URN:ZCAP:ROOT:… is the same reserved form. Refusing every casing keeps such a variant
                 // from reaching a store whose keys compare case-insensitively and landing on a root.
-                return null;
+                return ([], false);
             }
 
             // Verify the chain cryptographically before trusting controller fields. Without that
@@ -2958,30 +2986,67 @@ public class VerificationService : IVerificationService
             // invocation/delegation paths use), so it honors cross-DID references and per-purpose key
             // separation: a key the controller's document lists only under capabilityInvocation can
             // no longer revoke. Self-revoke (the leaf's own controller) and up-chain delegators are
-            // both covered because every link is checked. When the proofs name several chains, each
-            // verified chain is checked in turn.
-            RevocationGrant? grant = null;
-            var (result, _) = await BuildAndVerifyChainAsync(
-                capability, explicitRoot, applyExpirationCeiling: false, applyCreatedCheck: false,
-                requireDelegatedExpires: false, applyCaveatPolicy: false, applyProofExpiry: false,
-                accept: async (chain, linkProofs, search) =>
-                {
-                    foreach (var link in chain)
-                    {
-                        if (await IsControllerAuthorizedAsync(
-                                verificationMethod, link, VerificationRelationship.CapabilityDelegation,
-                                search.RefusedControllers))
-                        {
-                            grant = await GrantForAsync(chain, linkProofs);
-                            return true;
-                        }
-                    }
+            // both covered because every link is checked.
+            //
+            // When the proofs name several chains, every verified one is judged and recorded, up to the
+            // search limit: a holder could otherwise keep using the capability on a chain that the first
+            // match left alive (#195). The first search follows the proofs that verification follows, so it
+            // finds every chain this verifier could accept. A second one adds the chains that only a proof's
+            // own `expires` keeps it from accepting: a verifier with a slower clock may not agree.
+            var live = new HashSet<RevocationScope>();
+            var liveSearch = new ChainSearch();
+            await RecordChainsAsync(liveSearch, applyProofExpiry: true);
+            if (liveSearch.HasExpiredProof)
+                await RecordChainsAsync(new ChainSearch(), applyProofExpiry: false);
 
-                    return false;
-                });
-            if (result.Fault is { } fault)
-                LogFailedClosed(fault, "AuthorizeRevocationAsync failed closed for capability {CapabilityId}", capability.Id);
-            return result.IsValid ? grant : null;
+            // A chain that was not reached or could not be checked is covered only if its delegator is.
+            var complete = live.All(IsGranted) &&
+                (!liveSearch.Inconclusive || (capability.Proof?.DelegationProofs() ?? []).All(proof =>
+                    !RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope)));
+            return (grants, complete);
+
+            async Task RecordChainsAsync(ChainSearch search, bool applyProofExpiry)
+            {
+                try
+                {
+                    await BuildAndVerifyChainAsync(
+                        capability, explicitRoot, applyExpirationCeiling: false, applyCreatedCheck: false,
+                        requireDelegatedExpires: false, applyCaveatPolicy: false, applyProofExpiry, search,
+                        accept: async (chain, linkProofs) =>
+                        {
+                            var scope = chain.Count == 1
+                                ? RevocationScope.Root
+                                : RevocationScope.ForDelegationProof(linkProofs[^1]!);
+                            if (applyProofExpiry)
+                                live.Add(scope);
+                            if (IsGranted(scope))
+                                return false;
+                            foreach (var link in chain)
+                            {
+                                if (!await IsControllerAuthorizedAsync(
+                                        verificationMethod, link, VerificationRelationship.CapabilityDelegation,
+                                        search.RefusedControllers))
+                                    continue;
+
+                                // The other proofs of the set are candidates themselves. Only the first
+                                // grant also looks for co-signers past the limit, which bounds the work.
+                                grants.Add(grants.Count == 0
+                                    ? await GrantForAsync(chain, linkProofs)
+                                    : new RevocationGrant(chain[0].Id, [scope]));
+                                break;
+                            }
+
+                            return false;
+                        });
+                }
+                catch (Exception ex) when (ex is CapabilityValidationException || grants.Count > 0)
+                {
+                    // The last candidate could not be built, which says nothing about the others, or a fault
+                    // ended the search: what was granted stands, but the rest is unknown.
+                    LogFailedClosed(ex, "A chain of {CapabilityId} could not be examined for revocation", capability.Id);
+                    search.Inconclusive |= ex is not CapabilityValidationException;
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -2994,12 +3059,12 @@ public class VerificationService : IVerificationService
             // Issue #64). Severity is chosen by LogFailedClosed.
             LogFailedClosed(ex,
                 "AuthorizeRevocationAsync failed closed for capability {CapabilityId}", capability.Id);
-            return null;
+            return ([], false);
         }
     }
 
     /// <summary>
-    /// The scopes a revocation of the accepted chain's leaf is recorded in (#158): the root scope for a
+    /// The scopes a revocation of the first accepted chain's leaf is recorded in (#158): the root scope for a
     /// root; otherwise the delegator of the proof the walk verified the leaf with, plus the delegator of
     /// every other delegation proof on the leaf that names the same chain and also verifies against the
     /// same parent. Recording the co-signers keeps a proof set from failing open: with a single record,

@@ -46,7 +46,10 @@ Default endpoint contract:
   signed via ISigningService.SignRevocationAsync> }`. The endpoint verifies the signature
   (authentication) and that the signer controls the capability or an ancestor (authorization).
   Returns `200` on success, `403` when unauthenticated/unauthorized, `400` on a malformed body or a
-  route/body capability-id mismatch. There is **no** bare-`revokerDid` path.
+  route/body capability-id mismatch. There is **no** bare-`revokerDid` path. `200` means that the
+  capability no longer verifies here. If its proofs name several chains and one is left that the signer
+  may not revoke or that could not be checked, the answer is `403`, and the chains the signer may revoke
+  are recorded all the same.
 
 There is no status GET. The ZCAP specification and the Digital Bazaar reference stack define only
 the POST, and once records are scoped to the delegator that signed a capability (#158) a bare id

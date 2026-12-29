@@ -411,12 +411,8 @@ submitted to the verifier for the invocation target and stored until the capabil
   before `#`). A verifier looks each link up under the delegator of the proof it has just
   verified. The signed revocation path records the delegator of the proof the accepted
   chain followed, plus every co-signer whose proof names the same chain and verifies, so a
-  proof set cannot be revived by dropping the recorded signer's proof. A co-signer whose key
-  lookup raises `OperationCanceledException`, as an `HttpClient` timeout does, fails the
-  revocation, which can be retried. One whose lookup fails in another way, a
-  `TimeoutException` or a wrapped timeout included, is left out of the record and logged as a
-  Warning, unless another of their proofs verifies. A copy carrying only the omitted proof
-  stays usable until it is revoked too.
+  proof set cannot be revived by dropping the recorded signer's proof. When the proofs name
+  several chains, it records each one on which the revoker may revoke (see below).
 - `Root`: a root capability, authorized through the trust boundary (#155).
 - `Unscoped`: applies to the id on every link. Only migrated 5.x records and operator
   writes through `IRevocationService.RevokeAsync` are unscoped; the signed path never
@@ -427,18 +423,26 @@ the forger's scope, where no genuine chain looks. Writing a record in delegator 
 needs a chain link signed by D's key, and D may already revoke what it delegated. The
 residual cases match the reference stack: a delegator that issues two children with one id
 (the library mints `urn:uuid` ids); a holder who re-routes a revoked capability under
-another chain they already hold, which grants nothing they lacked; a proof set naming
-several chains, which is revoked on the chain the request presents; and verifiers that
-share a store but disagree on what a root id means. Because a delegation proof's own `expires`
-does not bar a revocation (#176), the first and third cases include a chain that has lapsed that
-way: a controller named only in an older copy of a parent, reissued under the same id, can still
-revoke a child of the newer copy, and a request that presents a lapsed chain before a live one is
-recorded on the lapsed one. Two further consequences are
+another chain they already hold, which grants nothing they lacked; a capability that also
+verifies on a chain the request does not present; and verifiers that share a store but
+disagree on what a root id means. The first case includes a parent whose older copy has
+lapsed by its proof's own `expires`, which does not bar a revocation (#176): a controller named
+only in that copy can still revoke a child of the newer copy. Two further consequences are
 documented on `RevokeCapabilityAsync`: a capability co-signed by several co-controllers
 and revoked from a one-proof copy stays alive under the other signer's proof until that
 proof or co-controller revokes it, and a revoked delegated id re-presented as a
 self-asserted root is not matched, which matters only to an application that accepts a
 holder-supplied root object.
+
+A successful signed revocation means that the presented capability no longer verifies on that
+verifier, whichever of its proofs a holder keeps (#195). The proofs of a leaf can name different
+copies of its parent, so the revocation walks every chain that verification would follow, not
+only the first that matches, and judges the revoker on each: controlling a link of one chain
+never revokes another. A second walk, only when a proof is past its own `expires`, adds the
+chains that a verifier with a slower clock might still accept. Each walk stops after the usual
+16 chains. The call returns false, and keeps what it recorded, when a live chain is not the
+revoker's to revoke, when a chain could not be checked, or when the walk was cut short and a
+delegator on the leaf is not recorded. In those cases the nonce is not consumed.
 
 A signed request binds the capability id. It does not bind the copy presented with it, and
 it does not name a verifier: `invocationTarget` is signed but only compared with the request

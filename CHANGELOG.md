@@ -169,6 +169,12 @@ delegating from a delegated capability that has none.
     expired when the chain search reaches it does not count toward the limit of 16 chains, so it cannot hide a
     renewed one. Proofs that expire while the search is running can still count; a retry can then succeed.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
+- **A successful revocation stops the capability (#195).** The proofs of one capability can name different
+  copies of its parent. 6.0.1 recorded a signed revocation on the first of those chains only and returned
+  true, so the capability kept working on another. `RevokeCapabilityAsync` now records every chain on which
+  the revoker may revoke. It returns false, and the ASP.NET endpoint `403`, when the capability still verifies
+  on a chain that the revoker has no authority over, when a chain could not be checked, or when a delegator
+  lies past the 16 chains searched. What it recorded stands. A capability with one chain behaves as before.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation

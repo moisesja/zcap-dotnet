@@ -154,7 +154,9 @@ protocol; it is not supplied by the spec's endpoint model. The spec defines no r
 key. Records are scoped to the delegator that signed each capability, or to the root, as
 the Digital Bazaar stack keys them, so a forged copy of an id under another chain cannot
 revoke it; the standalone proof path reaches each ancestor's delegator through the
-embedded parents (`VerificationServiceRevocationScopeTests`). See
+embedded parents (`VerificationServiceRevocationScopeTests`). A capability whose proofs name
+several chains is revoked on each one the revoker may revoke, and success is reported only
+when none is left on which it verifies (`RevocationOfEveryChainTests`). See
 [Revocation scope](../architecture.md#revocation-scope).
 
 The verifier offers opt-in expiration ceilings (three months by default), required
