@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using FluentAssertions;
 using Xunit;
 using ZcapLd.Core.Cryptography;
@@ -11,10 +12,10 @@ using ZcapLd.Core.Tests.Helpers;
 namespace ZcapLd.Core.Tests.Cryptography;
 
 /// <summary>
-/// Issue #154 — ZcapLd canonicalizes through NetCid's reflection-free <see cref="JsonElement"/> path
-/// (<see cref="Jcs"/>). The bytes must be the ones 6.0.0 produced through the <see cref="JsonNode"/>
-/// overload: the digests and context documents below were computed by running the 6.0.0 code
-/// (commit 4f0cc8e, <c>RevocationScope.KeyFor</c>, <c>CaveatCodec.GrantKey</c>,
+/// The RFC 8785 (JCS) bytes ZcapLd stores or signs, which come from
+/// <see cref="NetCid.JcsCanonicalizer"/> (#154, #177). A changed byte would make an existing revocation
+/// record or caveat grant unfindable. The digests and context documents below were computed by running the
+/// 6.0.0 code (commit 4f0cc8e, <c>RevocationScope.KeyFor</c>, <c>CaveatCodec.GrantKey</c>,
 /// <c>CaveatTypeRegistry.GetContextDocument</c> and <c>CaveatCodec.Write</c>) in a throwaway worktree,
 /// never from the code under test.
 /// </summary>
@@ -52,26 +53,43 @@ public class JcsTests
         public required string End { get; init; }
     }
 
-    // ─── Node path equals NetCid's node overload ──────────────────────────────
-
-    public static IEnumerable<object?[]> Nodes()
+    /// <summary>A parameter that keeps the <see cref="JsonNodeOptions"/> the application parsed it with.</summary>
+    public sealed class BagCaveat : Caveat
     {
-        yield return new object?[] { null };
-        yield return new object?[] { JsonValue.Create("plain") };
-        yield return new object?[] { JsonValue.Create("ünïcødé ☃ 😀 日本語 " + "\u2028" + " a+b<c>d&e'f \"q\" \\ \t \n \u0001") };
-        yield return new object?[] { JsonValue.Create(42) };
-        yield return new object?[] { JsonValue.Create(-0) };
-        yield return new object?[] { JsonValue.Create(long.MaxValue) };
-        yield return new object?[] { JsonValue.Create(1.5) };
-        yield return new object?[] { JsonValue.Create(1e21) };
-        yield return new object?[] { JsonValue.Create(0.0001) };
-        yield return new object?[] { JsonValue.Create(1e-7) };
-        yield return new object?[] { JsonValue.Create(9007199254740992d) };
-        yield return new object?[] { JsonValue.Create(3.14159m) };
-        yield return new object?[] { JsonValue.Create(true) };
-        yield return new object?[] { JsonValue.Create(false) };
-        yield return new object?[] { new JsonArray() };
-        yield return new object?[] { new JsonObject() };
+        public override string Type => "Bag";
+
+        [JsonPropertyName("data")]
+        public required JsonObject Data { get; init; }
+    }
+
+    // ─── NetCid's node overload ───────────────────────────────────────────────
+
+    /// <summary>
+    /// Expected values: the internal helper ZcapLd used up to 6.0.1 and the NetCid 1.6.0 overload 6.0.0
+    /// called, which agree on every row. They were not taken from the NetCid version under test.
+    /// </summary>
+    public static IEnumerable<object?[]> PinnedNodes()
+    {
+        yield return new object?[] { null, "null" };
+        yield return new object?[] { JsonValue.Create("plain"), "\"plain\"" };
+        yield return new object?[]
+        {
+            JsonValue.Create("ünïcødé ☃ 😀 日本語 " + "\u2028" + " a+b<c>d&e'f \"q\" \\ \t \n \u0001"),
+            "\"ünïcødé ☃ 😀 日本語 \u2028 a+b<c>d&e'f \\\"q\\\" \\\\ \\t \\n \\u0001\"",
+        };
+        yield return new object?[] { JsonValue.Create(42), "42" };
+        yield return new object?[] { JsonValue.Create(-0.0), "0" };
+        yield return new object?[] { JsonValue.Create(long.MaxValue), "9223372036854776000" };
+        yield return new object?[] { JsonValue.Create(1.5), "1.5" };
+        yield return new object?[] { JsonValue.Create(1e21), "1e+21" };
+        yield return new object?[] { JsonValue.Create(0.0001), "0.0001" };
+        yield return new object?[] { JsonValue.Create(1e-7), "1e-7" };
+        yield return new object?[] { JsonValue.Create(9007199254740992d), "9007199254740992" };
+        yield return new object?[] { JsonValue.Create(3.14159m), "3.14159" };
+        yield return new object?[] { JsonValue.Create(true), "true" };
+        yield return new object?[] { JsonValue.Create(false), "false" };
+        yield return new object?[] { new JsonArray(), "[]" };
+        yield return new object?[] { new JsonObject(), "{}" };
         yield return new object?[]
         {
             new JsonObject
@@ -86,45 +104,46 @@ public class JcsTests
                 ["10"] = 10,
                 ["2"] = 2,
             },
+            """{"1":1,"10":10,"2":2,"a":{"nested":{"deep":[[[]]]}},"empty":"","key with \"quotes\" and \\":"escapes","null":null,"z":[1,2.5,-3,true,false,null,{"b":"c"}],"é":"unicode key"}""",
         };
         yield return new object?[]
         {
-            JsonNode.Parse("""{"numbers":[0,1,-1,1.0,1E2,1e-3,123456789012345678,0.1,1.7976931348623157E308,5e-324],"s":"😀"}"""),
+            JsonNode.Parse("""{"numbers":[0,-0,1,-1,1.0,1E2,1e-3,123456789012345678,0.1,1.7976931348623157E308,5e-324],"s":"😀"}"""),
+            """{"numbers":[0,0,1,-1,1,100,0.001,123456789012345680,0.1,1.7976931348623157e+308,5e-324],"s":"😀"}""",
         };
-        yield return new object?[] { JsonNode.Parse("""[{"capabilityId":"urn:x","scope":"delegated:did:key:z6Mk"},"root"]""") };
+        yield return new object?[]
+        {
+            JsonNode.Parse("""[{"capabilityId":"urn:x","scope":"delegated:did:key:z6Mk"},"root"]"""),
+            """[{"capabilityId":"urn:x","scope":"delegated:did:key:z6Mk"},"root"]""",
+        };
+        // Positive controls for the refusals below: the same shape with a literal U+FFFD, and a paired surrogate.
+        yield return new object?[] { new JsonObject { ["o"] = Colliding(), ["s"] = "\ufffd" }, "{\"o\":{\"X\":2,\"x\":1},\"s\":\"\ufffd\"}" };
+        yield return new object?[] { new JsonObject { ["\ud83d\ude00"] = "a\ud83d\ude00" }, "{\"\ud83d\ude00\":\"a\ud83d\ude00\"}" };
     }
 
     [Theory]
-    [MemberData(nameof(Nodes))]
-    public void Canonicalize_Node_MatchesNetCidNodeOverload(JsonNode? node)
-    {
-        var expected = NetCid.JcsCanonicalizer.Canonicalize(node);
-        Jcs.Canonicalize(node).Should().Equal(expected);
-        Jcs.Canonicalize(Jcs.ToElement(node)).Should().Equal(expected);
-    }
+    [MemberData(nameof(PinnedNodes))]
+    public void NetCidNodeOverload_BytesArePinned(JsonNode? node, string expected)
+        => Encoding.UTF8.GetString(NetCid.JcsCanonicalizer.Canonicalize(node)).Should().Be(expected);
 
     [Fact]
-    public void Canonicalize_Node_RejectsDepthBeyondNetCidLimitAsJcsFormat()
+    public void NetCidNodeOverload_RefusesNestingBeyond64Levels()
     {
-        JsonNode deep = new JsonArray();
-        var root = deep;
-        for (var i = 0; i < 70; i++)
-        {
-            var next = new JsonArray();
-            ((JsonArray)deep).Add(next);
-            deep = next;
-        }
+        NetCid.JcsCanonicalizer.Canonicalize(Nested(65)).Should().HaveCount(130, "the innermost array sits at level 64");
+        new Action(() => NetCid.JcsCanonicalizer.Canonicalize(Nested(66))).Should().Throw<NetCid.JcsFormatException>();
 
-        new Action(() => NetCid.JcsCanonicalizer.Canonicalize(root)).Should().Throw<NetCid.JcsFormatException>();
-        new Action(() => Jcs.Canonicalize(root)).Should().Throw<NetCid.JcsFormatException>();
+        static JsonNode Nested(int arrays)
+        {
+            JsonNode node = new JsonArray();
+            for (var i = 1; i < arrays; i++)
+                node = new JsonArray(node);
+            return node;
+        }
     }
 
-    // ─── Node validation equals NetCid's node overload (#154 red team F2) ─────
-
     /// <summary>
-    /// Inputs NetCid's node overload refuses before serializing. <see cref="Utf8JsonWriter"/> would
-    /// substitute U+FFFD for an unpaired surrogate, so two distinct inputs would canonicalize alike,
-    /// and NaN/±infinity have no RFC 8785 form.
+    /// Inputs with no RFC 8785 form. <see cref="Utf8JsonWriter"/> would substitute U+FFFD for an unpaired
+    /// surrogate, so two distinct inputs (and two distinct revocation keys) would canonicalize alike.
     /// </summary>
     public static IEnumerable<object?[]> InvalidNodes()
     {
@@ -143,23 +162,38 @@ public class JcsTests
 
     [Theory]
     [MemberData(nameof(InvalidNodes))]
-    public void Canonicalize_Node_RejectsWhatNetCidRejects_WithTheSameMessage(string _, JsonNode node)
-    {
-        var fromNetCid = new Action(() => NetCid.JcsCanonicalizer.Canonicalize(node))
-            .Should().Throw<NetCid.JcsFormatException>().Which;
+    public void NetCidNodeOverload_RefusesWhatHasNoCanonicalForm(string description, JsonNode node)
+        => new Action(() => NetCid.JcsCanonicalizer.Canonicalize(node)).Should().Throw<NetCid.JcsFormatException>(description);
 
-        new Action(() => Jcs.Canonicalize(node)).Should().Throw<NetCid.JcsFormatException>()
-            .WithMessage(fromNetCid.Message);
-        new Action(() => Jcs.ToElement(node)).Should().Throw<NetCid.JcsFormatException>()
-            .WithMessage(fromNetCid.Message);
+    /// <summary>
+    /// #177: enumerating an object whose member names collide only case-insensitively throws, and that must
+    /// not end the surrogate check for the rest of the node, nor for the object itself.
+    /// </summary>
+    public static IEnumerable<object?[]> SurrogatesBesideAnUnenumerableObject()
+    {
+        yield return new object?[] { "value", new JsonObject { ["o"] = Colliding(), ["s"] = "\ud800" } };
+        yield return new object?[] { "member name", new JsonObject { ["o"] = Colliding(), ["k\ud800"] = 1 } };
+        yield return new object?[] { "char value", new JsonObject { ["o"] = Colliding(), ["c"] = JsonValue.Create('\ud800') } };
+        yield return new object?[] { "array item", new JsonArray(Colliding(), "\udc00") };
+        yield return new object?[] { "deeper value", new JsonObject { ["o"] = Colliding(), ["d"] = new JsonArray(new JsonObject { ["e"] = "\ud800" }) } };
+        yield return new object?[] { "value inside the object", new JsonObject { ["o"] = Colliding("{\"x\":1,\"X\":\"\\ud800\"}") } };
+        yield return new object?[] { "member name inside the object", new JsonObject { ["o"] = Colliding("{\"x\":1,\"X\":2,\"\\ud800\":3}") } };
     }
 
-    [Fact]
-    public void Canonicalize_Node_AcceptsAPairedSurrogateAndALiteralReplacementCharacter()
+    [Theory]
+    [MemberData(nameof(SurrogatesBesideAnUnenumerableObject))]
+    public void NetCidNodeOverload_RefusesALoneSurrogateBesideAnUnenumerableObject(string position, JsonNode node)
     {
-        foreach (var node in new JsonNode[] { JsonValue.Create("urn:x:\ud83d\ude00"), JsonValue.Create("urn:x:\ufffd"), new JsonObject { ["\ud83d\ude00"] = "\ufffd" } })
-            Jcs.Canonicalize(node).Should().Equal(NetCid.JcsCanonicalizer.Canonicalize(node));
+        // The premise: without this the rows would only repeat InvalidNodes.
+        new Action(() => _ = Colliding().AsObject().Count).Should().Throw<ArgumentException>();
+
+        new Action(() => NetCid.JcsCanonicalizer.Canonicalize(node)).Should().Throw<NetCid.JcsFormatException>(position);
     }
+
+    private static JsonNode Colliding(string json = """{"x":1,"X":2}""")
+        => JsonNode.Parse(json, new JsonNodeOptions { PropertyNameCaseInsensitive = true })!;
+
+    // ─── What ZcapLd passes to it ─────────────────────────────────────────────
 
     [Fact]
     public void RevocationScope_KeyFor_RejectsAnUnpairedSurrogateAs600Did()
@@ -168,6 +202,34 @@ public class JcsTests
         new Action(() => RevocationScope.Root.KeyFor("urn:x:\ud800")).Should().Throw<NetCid.JcsFormatException>();
         new Action(() => RevocationScope.Delegated(Alice).KeyFor("urn:x:\udc00")).Should().Throw<NetCid.JcsFormatException>();
         RevocationScope.Root.KeyFor("urn:x:\ufffd").Should().MatchRegex("^[0-9a-f]{64}$");
+    }
+
+    [Fact]
+    public void CaveatCodec_GrantKey_RejectsAnUnpairedSurrogate()
+    {
+        new Action(() => CaveatCodec.GrantKey(new[] { RootId, "urn:x:\ud800" })).Should().Throw<NetCid.JcsFormatException>();
+        new Action(() => CaveatCodec.GrantKey(new[] { "urn:x:\udc00", UuidId })).Should().Throw<NetCid.JcsFormatException>();
+        CaveatCodec.GrantKey(new[] { RootId, "urn:x:\ufffd" }).Should().MatchRegex("^[0-9a-f]{64}$");
+    }
+
+    [Fact]
+    public void CaveatCodec_Write_ReparsesACaseInsensitiveParameter()
+    {
+        // Neither the application's node options nor its serializer context's reach the canonicalizer.
+        var context = new JsonSerializerOptions { PropertyNameCaseInsensitive = true, TypeInfoResolver = new DefaultJsonTypeInfoResolver() };
+        foreach (var registry in new[]
+                 {
+                     new CaveatTypeRegistry().Register<BagCaveat>("Bag"),
+                     new CaveatTypeRegistry().Register("Bag", (JsonTypeInfo<BagCaveat>)context.GetTypeInfo(typeof(BagCaveat))),
+                 })
+        {
+            registry.TryGet("Bag", out var registration).Should().BeTrue();
+            var caveat = new BagCaveat { Data = Colliding().AsObject() };
+
+            var node = JsonSerializer.SerializeToNode(caveat, registration!.TypeInfo)!.AsObject();
+            node["data"]!.AsObject().Select(member => member.Key).Should().Equal("x", "X");
+            CaveatCodec.Write(caveat, registry).GetRawText().Should().Be("""{"data":{"X":2,"x":1},"type":"Bag"}""");
+        }
     }
 
     // ─── Pinned 6.0.0 bytes ───────────────────────────────────────────────────
@@ -243,7 +305,7 @@ public class JcsTests
         var window = new WindowCaveat { Bounds = new WindowBounds { Start = "s", End = "e" }, Weight = 0 };
         var element = CaveatCodec.Write(window, registry);
         element.GetRawText().Should().Be("""{"bounds":{"end":"e","start":"s"},"type":"Window","weight":0}""");
-        Encoding.UTF8.GetString(Jcs.Canonicalize(element)).Should().Be(element.GetRawText());
+        Encoding.UTF8.GetString(NetCid.JcsCanonicalizer.Canonicalize(element)).Should().Be(element.GetRawText());
     }
 
     private static CaveatTypeRegistry Registry() => CaveatTestBed.NewRegistry().Register<WindowCaveat>("Window");

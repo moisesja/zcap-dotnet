@@ -185,13 +185,15 @@ those directly, and any other CLR type through `options.GetTypeInfo(runtimeType)
 JIT through the reflection resolver and throws a `NotSupportedException` naming the member and type
 where reflection is disabled.
 
-`Jcs` is the only call site of `NetCid.JcsCanonicalizer`, and it uses the `JsonElement` overload
-only: before 1.7.0, NetCid's `JsonNode` overloads reached the element walker through the reflection-based
-`JsonSerializer.SerializeToDocument` (OpaqAI/net-cid#65). A node is converted with
-`JsonNode.WriteTo` and `JsonDocument.Parse`, which yields the same element, so
-`RevocationScope.KeyFor`, caveat grant keys and generated caveat context documents are byte-identical
-to 6.0.0 (`JcsTests` pin them). The DataProofs proof model is read through DataProofs' own
-generated metadata.
+RFC 8785 canonicalization is a direct call to `NetCid.JcsCanonicalizer`, with no wrapper in ZcapLd.
+`RevocationScope.KeyFor`, caveat grant keys, generated caveat context documents and `CaveatCodec.Write`
+pass it a `JsonNode`; the check that a caveat number is in its RFC 8785 form and the verifier's content
+comparison pass a `JsonElement`. NetCid refuses an unpaired surrogate, which would otherwise be written
+as U+FFFD and give two ids one key. 1.7.0 is the minimum version: from there the `JsonNode` overload is
+reflection-free (OpaqAI/net-cid#65), and that refusal also holds beside an object whose member names
+collide case-insensitively (#177). The bytes are the ones 6.0.0 produced and `JcsTests` pin them; an
+upgrade that changes one would make existing revocation records unfindable. The DataProofs proof model
+is read through DataProofs' own generated metadata.
 
 Caveat metadata is resolved per registration (`CaveatCodec.ResolveTypeInfo`): both
 `CaveatTypeRegistry.Register` overloads build the strict caveat options (unmapped members
