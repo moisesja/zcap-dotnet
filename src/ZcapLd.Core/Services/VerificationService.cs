@@ -528,7 +528,7 @@ public class VerificationService : IVerificationService
                             VerificationRelationship.CapabilityDelegation, controllers))
                 {
                     case null:
-                        return LinkFault(UnreachableController(parentCapability!, controllers!));
+                        return LinkFault(UnreachableController(proof.VerificationMethod, parentCapability!, controllers!));
                     case false:
                         return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                             "Delegation signer is not authorized by the parent capability's controller.");
@@ -1601,9 +1601,16 @@ public class VerificationService : IVerificationService
             // distinguishable from an invalid chain (Issue #64). This helper only has the built
             // chain in scope, so key the diagnostic on the leaf capability being verified. Surface it
             // as CouldNotVerify so callers can tell "couldn't check" from "invalid" (Issue #70).
-            LogFailedClosed(ex,
-                "Chain verification failed closed for leaf capability {CapabilityId}",
-                chain.Count > 0 ? chain[^1].Id : "(empty chain)");
+            const string template = "Chain verification failed closed for leaf capability {CapabilityId}";
+            var leafId = chain.Count > 0 ? chain[^1].Id : "(empty chain)";
+            if (search.ForRevocation && RevocationScope.TryForDelegationProof(linkProofs.LastOrDefault(), out _))
+            {
+                // A revocation logs what kept its chains from being checked once, at the end (#195).
+                _logger.LogDebug(ex, template, leafId);
+                return new() { Outcome = VerificationOutcome.CouldNotVerify, Message = ex.Message, Fault = ex };
+            }
+
+            LogFailedClosed(ex, template, leafId);
             return VerificationResult.Fail(VerificationOutcome.CouldNotVerify, ex.Message);
         }
     }
@@ -1682,7 +1689,9 @@ public class VerificationService : IVerificationService
 
         /// <summary>
         /// The leaf's proofs that name a chain written in a form this verifier refuses to read, and what it refused.
-        /// RDFC signs statements, not their spelling, so the same proof may verify in another copy.
+        /// RDFC signs statements, not their spelling, so the same proof may verify in another copy. A signature above
+        /// the leaf that does not verify is one of them: nothing tells a forged proof from one that DataProofs refuses
+        /// as it is written here.
         /// </summary>
         public Dictionary<Proof, CapabilityValidationException> Unread { get; } = new(ReferenceEqualityComparer.Instance);
 
@@ -1796,8 +1805,10 @@ public class VerificationService : IVerificationService
                 fault = WorseFault(fault, result);
                 search.MarkUnchecked(candidate.LinkProofs[^1], result);
             }
-            else if (search.ForRevocation && result.Outcome == VerificationOutcome.MalformedCapability &&
-                     candidate.LinkProofs[^1] is { } leafProof)
+            else if (search.ForRevocation && candidate.LinkProofs[^1] is { } leafProof &&
+                     (result.Outcome == VerificationOutcome.MalformedCapability ||
+                      result.Outcome == VerificationOutcome.InvalidSignature &&
+                      !search.Links.ContainsKey(search.LinkKey(candidate.Chain[^1], leafProof, candidate.Chain[^2]))))
                 search.Unread.TryAdd(leafProof, new CapabilityValidationException(result.Message ?? "The chain is malformed."));
             (lastFailure, lastResult) = (null, result.IsValid
                 ? VerificationResult.Fail(VerificationOutcome.InvalidDelegation, "The verified chain was not accepted.")
@@ -2352,8 +2363,9 @@ public class VerificationService : IVerificationService
     /// authorizes the method, but one could not be asked, so a later try may answer otherwise. An
     /// <see cref="IsExpectedResolutionError">expected</see> resolution error is an answer.
     /// <paramref name="known"/>, set for a revocation, collects the controllers that refuse the method and those that
-    /// could not be asked. Neither are asked again, and a resolver that throws counts as unreachable, as in
-    /// <see cref="CompositeDidResolver"/>. The caller then logs the ones that mattered, so they are not a Warning here.
+    /// could not be asked about it. Neither are asked about it again, and a resolver that throws counts as unreachable,
+    /// as in <see cref="CompositeDidResolver"/>. The caller then logs the ones that mattered, so they are not a Warning
+    /// here.
     /// </summary>
     private async Task<bool?> CheckControllersAsync(
         string verificationMethod, Capability capability, VerificationRelationship relationship,
@@ -2369,7 +2381,7 @@ public class VerificationService : IVerificationService
             // refusals are remembered: a controller that authorized one chain stays usable on another.
             if (known is not null && known.Refused.Contains((verificationMethod, controller)))
                 continue;
-            if (known is not null && known.Unreachable.ContainsKey(controller))
+            if (known is not null && known.Unreachable.ContainsKey((verificationMethod, controller)))
             {
                 answer = null;
                 continue;
@@ -2413,8 +2425,8 @@ public class VerificationService : IVerificationService
                     else
                     {
                         answer = null;
-                        known?.Unreachable.Add(controller, thrown ?? new InvalidOperationException(
-                            $"{result.ResolutionError}: {result.Message}"));
+                        known?.Unreachable.Add((verificationMethod, controller), thrown ?? new InvalidOperationException(
+                            ForLog($"{result.ResolutionError}: {result.Message}")));
                     }
                     break;
                 default: // NotAuthorized
@@ -2431,11 +2443,12 @@ public class VerificationService : IVerificationService
 
     /// <summary>The fault to report when <see cref="CheckControllersAsync"/> had no answer for <paramref name="capability"/>.</summary>
     private static InvalidOperationException UnreachableController(
-        Capability capability, ControllerAnswers known)
+        string verificationMethod, Capability capability, ControllerAnswers known)
     {
-        var controller = capability.Controller!.Values.First(known.Unreachable.ContainsKey);
-        return new($"Controller '{controller}' of capability '{capability.Id}' could not be resolved: " +
-                   known.Unreachable[controller].Message, known.Unreachable[controller]);
+        var controller = capability.Controller!.Values.First(did => known.Unreachable.ContainsKey((verificationMethod, did)));
+        var cause = known.Unreachable[(verificationMethod, controller)];
+        return new($"Controller '{ForLog(controller)}' of capability '{ForLog(capability.Id)}' could not be resolved: " +
+                   ForLog(cause.Message), cause);
     }
 
     /// <summary>What one revocation has learnt about controllers and <c>capabilityDelegation</c> (#195).</summary>
@@ -2445,10 +2458,11 @@ public class VerificationService : IVerificationService
         public HashSet<(string VerificationMethod, string Controller)> Refused { get; init; } = [];
 
         /// <summary>
-        /// The controllers that could not be asked, and why. Each is asked once, so a host that never answers costs
-        /// one timeout.
+        /// The controllers that could not be asked about a verification method, and why. The method is part of the key
+        /// because a holder can write anything there: a resolver that throws on one junk proof's method must not
+        /// make the controller unreachable for the genuine signer or the revoker.
         /// </summary>
-        public Dictionary<string, Exception> Unreachable { get; } = new(StringComparer.Ordinal);
+        public Dictionary<(string VerificationMethod, string Controller), Exception> Unreachable { get; } = [];
     }
 
     /// <summary>
@@ -3257,10 +3271,18 @@ public class VerificationService : IVerificationService
             // Past the limit nothing is known about the remaining chains, so every delegator on the leaf has to be
             // covered. An expired co-signer that could not be checked counts like any other: a verifier with a slower
             // clock, or a 6.x one sharing the store, still accepts that proof.
-            var omitted = new HashSet<RevocationScope>();
-            foreach (var scope in cut ? faults.Keys.Concat(DelegatorScopes(asSigned)) : faults.Keys)
-                if (!omitted.Contains(scope) && !await IsCoveredAsync(scope))
+            // A holder can add any number of names. So the controllers of the verified parent come first, for the
+            // Warning to name them, and the lookups stop at one more than it can name.
+            var listed = firstGranted?.Chain[^2].Controller?.Values.ToHashSet(StringComparer.Ordinal) ?? [];
+            var omitted = new List<RevocationScope>();
+            foreach (var scope in faults.Keys.Concat(cut ? DelegatorScopes(asSigned) : []).Distinct()
+                         .OrderBy(scope => !listed.Contains(scope.Delegator ?? string.Empty)))
+            {
+                if (!await IsCoveredAsync(scope))
                     omitted.Add(scope);
+                if (omitted.Count > MaxChainCandidates)
+                    break;
+            }
             if (omitted.Count > 0)
             {
                 // Always a Warning, even for a parse error: the revoker is authorized by now, and a copy with
@@ -3320,7 +3342,7 @@ public class VerificationService : IVerificationService
                                     verificationMethod, link, VerificationRelationship.CapabilityDelegation,
                                     search.Controllers);
                                 if (mayRevoke is null)
-                                    unknown ??= UnreachableController(link, search.Controllers!);
+                                    unknown ??= UnreachableController(verificationMethod, link, search.Controllers!);
                                 if (mayRevoke != true)
                                     continue;
 
@@ -3406,7 +3428,8 @@ public class VerificationService : IVerificationService
                     else if (signature.IsValid)
                         all.MarkUnchecked(scope, new()
                         {
-                            Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure
+                            Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message,
+                            Fault = new CapabilityValidationException(ForLog(failure.Message)),
                         });
                 }
             }
@@ -3447,11 +3470,11 @@ public class VerificationService : IVerificationService
 
     /// <summary>Delegators for one log entry. A holder can choose them, so their number and length are bounded.</summary>
     private static string NamesForLog(IReadOnlyCollection<RevocationScope> scopes)
-    {
-        var names = string.Join(", ", scopes.Take(MaxChainCandidates).Select(scope =>
-            scope.Delegator is { Length: > MaxLoggedNameLength } name ? name[..MaxLoggedNameLength] + "…" : scope.Delegator));
-        return scopes.Count > MaxChainCandidates ? $"{names} and {scopes.Count - MaxChainCandidates} more" : names;
-    }
+        => string.Join(", ", scopes.Take(MaxChainCandidates).Select(scope => ForLog(scope.Delegator ?? string.Empty))) +
+           (scopes.Count > MaxChainCandidates ? " and more" : string.Empty);
+
+    /// <summary>A text that a holder can choose, for a log entry.</summary>
+    private static string ForLog(string text) => text.Length > MaxLoggedNameLength ? text[..MaxLoggedNameLength] + "…" : text;
 
     /// <summary>The scopes of the delegators whose proofs <paramref name="capability"/> carries, valid or not.</summary>
     private static IEnumerable<RevocationScope> DelegatorScopes(Capability capability)

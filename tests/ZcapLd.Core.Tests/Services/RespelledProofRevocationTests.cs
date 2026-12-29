@@ -2,6 +2,8 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.Extensions.Logging;
+using NetDid.Core.Model;
+using NetDid.Core.Resolution;
 using Xunit;
 using ZcapLd.Core.Cryptography;
 using ZcapLd.Core.Models;
@@ -104,6 +106,9 @@ public class RespelledProofRevocationTests
             case "parent's second proof null": Respell(chain[^1]!["proof"]![1]!, "null last"); break;
             case "parent context": chain[^1]!.AsObject().Remove("@context"); break;
             case "parent purpose": chain[^1]!["proof"]!["proofPurpose"] = PurposeIri; break;
+            case "blank id": proof["id"] = "_:b0"; break;
+            case "parent blank id": Respell(chain[^1]!["proof"]!, "blank id"); break;
+            case "grandparent blank id": Respell(chain[^1]!["proof"]!, "parent blank id"); break;
             case "parent root": Respell(chain[^1]!["proof"]!, "root"); break;
             case "parent method":
                 var parentProof = chain[^1]!["proof"]!;
@@ -139,11 +144,13 @@ public class RespelledProofRevocationTests
                 data.Add("two parents", how, true, bobFirst);
             foreach (var how in new[] { "root", "parent context", "parent root", "parent method", "parent chain" })
                 data.Add("two parents", how, false, bobFirst);
-            foreach (var how in new[] { "null first", "null last" })
+            foreach (var how in new[] { "null first", "null last", "blank id" })
             foreach (var shape in new[] { "root", "one parent", "two parents", "deep" })
                 data.Add(shape, how, true, bobFirst);
-            foreach (var how in new[] { "parent action null", "parent null first", "parent null last" })
+            foreach (var how in new[] { "parent action null", "parent null first", "parent null last", "grandparent blank id" })
                 data.Add("deep", how, true, bobFirst);
+            foreach (var shape in new[] { "one parent", "two parents", "deep" })
+                data.Add(shape, "parent blank id", true, bobFirst);
             data.Add("two owners", "parent's second proof null", true, bobFirst);
         }
 
@@ -212,6 +219,8 @@ public class RespelledProofRevocationTests
     [InlineData("one parent", "parent root", false)]
     [InlineData("one parent", "parent purpose", true)]
     [InlineData("root", "null last", true)]
+    [InlineData("root", "blank id", true)]
+    [InlineData("one parent", "parent blank id", true)]
     [InlineData("deep", "parent action null", true)]
     public async Task RespelledCoSignerOfAnEmbeddedParent_IsNotReportedAsRevoked(string shape, string how, bool isRecorded)
     {
@@ -231,6 +240,7 @@ public class RespelledProofRevocationTests
     [InlineData(null, true)]
     [InlineData("purpose", true)]
     [InlineData("null last", true)]
+    [InlineData("blank id", true)]
     [InlineData("root", false)]
     public async Task RespelledProofAboveTheLeaf_IsNotReportedAsRevoked(string? how, bool isRecorded)
     {
@@ -302,6 +312,45 @@ public class RespelledProofRevocationTests
             });
             (await RevokeAsync(presented, revoker)).Should().BeTrue();
         }
+    }
+
+    // DataProofs refuses some spellings, and the answer then looks like the one for a forged signature.
+    [Theory(DisplayName = "A signature above the leaf that does not verify holds a revocation back if the leaf's own does")]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, true)]
+    public async Task SignatureAboveTheLeafThatDoesNotVerify(bool deep, bool bobSigned, bool bobFirst)
+    {
+        string alice = _did.GenerateDidKey(), bob = _did.GenerateDidKey(), owner = _did.GenerateDidKey(), mid = _did.GenerateDidKey();
+        var root = _did.RegisterRoot(await _caps.CreateRootCapabilityAsync(new[] { owner }, "https://respelled.example/signature"));
+        var above = deep ? await _caps.DelegateCapabilityAsync(root, mid, new[] { "read" }, DateTime.UtcNow.AddDays(4), owner) : root;
+        var parent = await _caps.DelegateCapabilityAsync(above, alice, new[] { "read" }, DateTime.UtcNow.AddDays(3), deep ? mid : owner);
+        var bobsParent = CapabilityJson.Edit(parent, json =>
+        {
+            json["controller"] = bob; // of the two proofs above the leaf, the upper one if there is one
+            if (deep) json["proof"]!["capabilityChain"]![1]!["proof"]!["created"] = "2020-01-01T00:00:00Z";
+        });
+        if (deep) bobsParent.Proof = await SignAsync(bobsParent, mid, bobsParent.Proof!.Primary.CapabilityChain!);
+        var leaf = await _caps.DelegateCapabilityAsync(parent, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(2), alice);
+        var alices = leaf.Proof!.Primary;
+        var bobs = await SignAsync(leaf, bob, deep ? [root.Id, above.Id, bobsParent] : [root.Id, bobsParent]);
+        if (!bobSigned) bobs.Created = "2020-01-01T00:00:00Z";
+        leaf.Proof = ProofSet.FromValues(bobFirst ? [bobs, alices] : [alices, bobs]);
+        var presented = CapabilityJson.Parse(CapabilityJson.Serialize(leaf));
+        var aliceOnly = CapabilityJson.Edit(leaf, json => json["proof"] = json["proof"]![bobFirst ? 1 : 0]!.DeepClone());
+        (await OutcomeAsync(presented)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(presented, owner)).Should().Be(!bobSigned);
+
+        (await OutcomeAsync(aliceOnly)).Should().Be(VerificationOutcome.Revoked, "what could be checked is recorded either way");
+        if (bobSigned)
+            Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(bob).And.NotContain(alice);
+        else
+            Warnings.Should().BeEmpty();
+        (await RevokeAsync(aliceOnly, owner)).Should().BeTrue();
     }
 
     // Verification passes over this spelling, so it finds Alice's proof however many come before it.
@@ -439,6 +488,8 @@ public class RespelledProofRevocationTests
     [InlineData("purpose")]
     [InlineData("null last")]
     [InlineData("parent purpose")]
+    [InlineData("blank id")]
+    [InlineData("parent blank id")]
     public async Task RespelledProofOutOfReach_WithholdsSuccess(string how)
     {
         var leaf = await CoSignedAsync("two parents");
@@ -553,6 +604,46 @@ public class RespelledProofRevocationTests
         (await RevokeAsync(presented, leaf.Owner)).Should().BeTrue();
 
         Warnings.Should().BeEmpty();
+    }
+
+    [Theory(DisplayName = "The exception of a Warning does not quote a name of any length")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LongNames_AreShortenedInTheException(bool unreadable)
+    {
+        var name = new string('x', 100_000);
+        string alice = _did.GenerateDidKey(), bob = _did.GenerateDidKey(), owner = _did.GenerateDidKey();
+        var gone = $"did:web:{name}.example";
+        var controllers = new ThrowsForController(_did, gone);
+        var verifier = new VerificationService(_keys, _revocations, new InMemoryNonceStore(), nonceWindow: null, logger: _log,
+            relationshipResolver: controllers, rootResolver: _did);
+        var root = _did.RegisterRoot(await _caps.CreateRootCapabilityAsync(new[] { owner }, "https://respelled.example/names"));
+        var parent = await _caps.DelegateCapabilityAsync(root, alice, new[] { "read" }, DateTime.UtcNow.AddDays(3), owner);
+        parent.Id = $"urn:example:{name}";
+        parent.Proof = await SignAsync(parent, owner, root.Id);
+        var bobsParent = CapabilityJson.Parse(CapabilityJson.Serialize(parent));
+        bobsParent.Controller = unreadable ? bob : ControllerSet.FromValues([gone, "did:web:other.example"]);
+        bobsParent.Proof = await SignAsync(bobsParent, owner, root.Id);
+        var leaf = await _caps.DelegateCapabilityAsync(parent, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(2), alice);
+        leaf.Proof = ProofSet.FromValues([leaf.Proof!.Primary, await SignAsync(leaf, bob, root.Id, bobsParent)]);
+        var presented = CapabilityJson.Edit(leaf, json =>
+        {
+            if (unreadable) Respell(json["proof"]![1]!, "parent context");
+        });
+
+        (await verifier.RevokeCapabilityAsync(presented, await _signing.SignRevocationAsync(leaf.Id, owner, leaf.InvocationTarget))).Should().BeFalse();
+
+        var warning = _log.Entries.Where(entry => entry.Level >= LogLevel.Warning).Should().ContainSingle().Which;
+        warning.Message.Should().Contain(bob);
+        warning.Exception!.ToString().Should().Contain("xxx").And.Subject.Length.Should().BeLessThan(30_000);
+    }
+
+    private sealed class ThrowsForController(IVerificationRelationshipResolver inner, string controller) : IVerificationRelationshipResolver
+    {
+        public Task<VerificationRelationshipAuthorizationResult> IsAuthorizedForRelationshipAsync(
+            string controllerDid, string verificationMethodDidUrl, VerificationRelationship relationship, CancellationToken ct = default)
+            => controllerDid == controller ? throw new HttpRequestException("down")
+                : inner.IsAuthorizedForRelationshipAsync(controllerDid, verificationMethodDidUrl, relationship, ct);
     }
 
     [Fact(DisplayName = "Many unreadable proofs cost a bounded number of lookups and one Warning of bounded size")]

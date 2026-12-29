@@ -472,17 +472,21 @@ failures. The call returns false, keeps what it recorded and does not consume th
   own `@context`, a value as an array of one) and keep the original. The signature is checked for the
   proofs of this kind that the walks reached. One that does not verify counts as junk, even if it is a
   genuine proof with a member added that no context defines: the copy then says no more about that
-  signer than one from which the proof was removed.
+  signer than one from which the proof was removed;
+- the same for a chain on which a signature above the leaf does not verify. DataProofs refuses some
+  proofs for the way they are written, and its answer does not differ from the one for a forged proof.
 
-Two spellings need no such rule, because the second walk reads them the way they were signed: a
-delegation purpose written as an IRI, and a null in a `capabilityChain` or an `allowedAction`, which
-RDFC drops. Verification passes over the first and refuses the others. To attenuation, a null among
-the parent's actions looks like an action that the grandparent does not allow. The same walk reads a
-chain entry of a type that only code can set, such as a `JsonNode`, as the JSON it stands for.
+Three spellings need no such rule, because the second walk reads them the way they were signed: a
+delegation purpose written as an IRI, a null in a `capabilityChain` or an `allowedAction`, which RDFC
+drops, and a blank node identifier as a proof's `id`, which adds no statement. Verification passes over
+the first and refuses the others. To attenuation, a null among the parent's actions looks like an action
+that the grandparent does not allow. The same walk reads a chain entry of a type that only code can set,
+such as a `JsonNode`, as the JSON it stands for.
 
 One Warning per call names the delegators left out for a failed lookup, an unreadable chain or the
-limit, and for the limit it also says what to do. If the limit is reached and nothing could be recorded,
-a Warning says that instead.
+limit, and for the limit it also says what to do. It names up to 16, the controllers of the verified
+parent first, so that junk cannot push a co-signer out of it. If the limit is reached and nothing could be
+recorded, a Warning says that instead.
 
 A proof that can never verify does not count, or a junk proof whose host never answers would keep
 a revocation from succeeding. So a revocation asks the controllers of the parent, which is
@@ -499,8 +503,10 @@ outage as `notFound` lets the revocation succeed without that co-signer. An answ
 moment: a DID document that lists the signer's key later, or a root that is registered later, can
 bring a refused chain to life.
 
-A controller that refuses a signer is not asked about that signer again, one that cannot be
-reached is asked at most twice, and a root that cannot be looked up once per walk. A capability
+A controller that refuses a signer is not asked about that signer again, one that gives no answer is
+asked about it at most twice, and a root that cannot be looked up once per walk. No answer about one
+signer says nothing about another: a resolver may throw on what a holder wrote as a junk proof's
+`verificationMethod`, and the genuine signer and the revoker still have to be judged. A capability
 under a parent with n controllers can cost up to n questions for each proof examined.
 
 An existing record is left as it is, so a repeated revocation succeeds without rewriting who

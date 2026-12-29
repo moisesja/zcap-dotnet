@@ -50,12 +50,15 @@ public class UncheckedCoSignerRevocationTests
         public Dictionary<string, Func<VerificationRelationshipAuthorizationResult>> Down { get; } = [];
         public List<string> Asked { get; } = [];
         public List<(string Controller, string Method)> Questions { get; } = [];
+        public string? ThrowsForMethod { get; set; }
 
         public async Task<VerificationRelationshipAuthorizationResult> IsAuthorizedForRelationshipAsync(
             string controllerDid, string verificationMethodDidUrl, VerificationRelationship relationship, CancellationToken ct = default)
         {
             Asked.Add(controllerDid);
             Questions.Add((controllerDid, verificationMethodDidUrl));
+            if (verificationMethodDidUrl == ThrowsForMethod)
+                throw new FormatException("not a DID URL");
             return Down.TryGetValue(controllerDid, out var answer)
                 ? answer()
                 : await inner.IsAuthorizedForRelationshipAsync(controllerDid, verificationMethodDidUrl, relationship, ct);
@@ -673,7 +676,7 @@ public class UncheckedCoSignerRevocationTests
         (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
     }
 
-    [Theory(DisplayName = "A controller that cannot be asked is asked once by the searches and once more afterwards")]
+    [Theory(DisplayName = "A controller that cannot be asked about a signer is asked once by the searches and once more afterwards")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task UnreachableController_IsAskedTwiceAtMost(bool searchTwice)
@@ -689,7 +692,75 @@ public class UncheckedCoSignerRevocationTests
 
         (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeFalse("Bob's document might list any of these signers");
 
-        _controllers.Asked.Count(did => did == leaf.Bob).Should().Be(2);
+        _controllers.Questions.Where(question => question.Controller == leaf.Bob).GroupBy(question => question.Method)
+            .Should().HaveCount(Limit - 1, "all but Alice, whose own document answers").And.OnlyContain(group => group.Count() == 2);
+    }
+
+    // A holder can write anything as a proof's verificationMethod, and a resolver may throw on it.
+    [Theory(DisplayName = "A resolver that throws on a junk proof's method does not keep the live chain from being recorded")]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(false, true, true)]
+    public async Task ResolverThatThrowsOnOneMethod_DoesNotHideTheLiveChain(bool junkFirst, bool deep, bool ownerRevokes)
+    {
+        var leaf = await CoSignedAsync(deep);
+        var revoker = ownerRevokes ? (await _roots.ResolveRootAsync((string)leaf.AliceProof.CapabilityChain![0]))!.Controller!.Values[0] : leaf.Alice;
+        _controllers.ThrowsForMethod = "https://junk.example/key";
+        var junk = Junk(leaf, "did:web:junk.example");
+        junk.VerificationMethod = _controllers.ThrowsForMethod;
+        var copy = With(leaf.Capability, junkFirst ? [junk, leaf.AliceProof, leaf.BobProof] : [leaf.AliceProof, junk, leaf.BobProof]);
+        (await OutcomeAsync(copy)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(copy, revoker)).Should().BeFalse("nothing says whether that method may sign");
+
+        foreach (var each in new[] { copy, leaf.AliceOnly, leaf.BobOnly })
+            (await OutcomeAsync(each)).Should().Be(VerificationOutcome.Revoked);
+        Warnings.Should().ContainSingle().Which.Should().Contain("https://junk.example/key").And.NotContain(leaf.Alice).And.NotContain(leaf.Bob);
+        (await RevokeAsync(leaf.Both(), revoker)).Should().BeTrue();
+    }
+
+    [Theory(DisplayName = "The Warning names a co-signer that the parent lists before any junk")]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ListedCoSigner_IsNamedBeforeJunk(bool deep, bool junkFaults)
+    {
+        var leaf = await CoSignedAsync(deep);
+        var junk = Enumerable.Range(0, 3 * Limit).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        Break(leaf.Bob, junkFaults ? "controller throws" : "network"); // Bob's document might list the junk
+        var copy = With(leaf.Capability, [leaf.AliceProof, .. junk, leaf.BobProof]);
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.Contain("did:web:junk-0.example").And.Contain(" and more.");
+    }
+
+    [Theory(DisplayName = "Past the limit the records of a bounded number of delegators are read")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecordReads_AreBounded(bool manyNames)
+    {
+        var leaf = await CoSignedAsync();
+        var store = new CountingStore();
+        var verifier = new VerificationService(_keys, new RevocationService(store), _nonces, nonceWindow: null, logger: _log,
+            relationshipResolver: _controllers, rootResolver: _roots);
+        // Either every proof has another name, or all of them name one signer who is recorded already.
+        Break(leaf.Bob, "network");
+        await new RevocationService(store).RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(leaf.Bob), RevokedBy = "did:example:operator",
+        });
+        var junk = Enumerable.Range(0, 1000).Select(i => manyNames ? Junk(leaf, $"did:web:junk-{i}.example") : leaf.BobProof);
+        var copy = With(leaf.Capability, [leaf.AliceProof, .. junk]);
+        var request = await RequestAsync(copy, leaf.Alice);
+        store.Reads = 0;
+
+        (await verifier.RevokeCapabilityAsync(copy, request)).Should().Be(!manyNames);
+
+        store.Reads.Should().BeLessThan(5 * Limit);
     }
 
     // This verifier refuses the proof for good, but a verifier with a slower clock, or a 6.x one that shares the
@@ -1002,6 +1073,31 @@ public class UncheckedCoSignerRevocationTests
         (await verifier.RevokeCapabilityAsync(leaf.Both(), await RequestAsync(leaf.Capability, leaf.Alice))).Should().BeFalse();
 
         (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull();
+    }
+
+    [Theory(DisplayName = "A record store that is down is logged once, not for every chain")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoreThatIsDown_IsLoggedOnce(bool searchTwice)
+    {
+        var leaf = await CoSignedAsync();
+        if (searchTwice) await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        var verifier = new VerificationService(_keys, new RevocationService(new StoreThatIsDown()), _nonces, nonceWindow: null, logger: _log,
+            relationshipResolver: _controllers, rootResolver: _roots);
+        var copy = With(leaf.Capability, [leaf.AliceProof, leaf.BobProof, leaf.AliceProof]);
+
+        (await verifier.RevokeCapabilityAsync(copy, await RequestAsync(copy, leaf.Alice))).Should().BeFalse();
+
+        _log.Entries.Where(entry => entry.Level >= LogLevel.Warning).Should().ContainSingle().Which.Exception.Should().BeOfType<IOException>();
+        _nonces.Writes.Should().Be(0);
+    }
+
+    private sealed class StoreThatIsDown : IRevocationStore
+    {
+        public Task UpsertAsync(RevocationRecord record, CancellationToken ct = default) => throw new IOException("store unavailable");
+        public Task<IReadOnlyList<RevocationRecord>> GetAsync(IReadOnlyCollection<string> keys, CancellationToken ct = default)
+            => throw new IOException("store unavailable");
+        public Task DeleteAsync(string key, CancellationToken ct = default) => throw new IOException("store unavailable");
     }
 
     /// <summary>The first look at an existing record fails: here, whether one covers the unchecked co-signer.</summary>

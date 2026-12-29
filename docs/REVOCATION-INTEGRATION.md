@@ -93,14 +93,16 @@ status does not tell these cases apart; the log does.
   `RevocationScope.Delegated(<the delegator from the Warning>)`, without `ExpiresAt` or with the
   capability's own. The next signed request then returns `true`. A revoker can also send the capability
   without that proof: `true` then covers that copy, and a genuine proof of the co-signer stays usable.
-- **A co-signer's proof is written in a form the verifier does not read.** The same Warning names that delegator,
-  with the refusal as its cause. The capability was altered after it was signed: revoke the copy as it was
-  issued. If the signer is unknown to you, drop that proof or write a record for it, as above.
+- **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
+  verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
+  altered after it was signed: revoke the copy as it was issued. If the signer is unknown to you, or the copy as issued
+  gives the same answer, drop that proof or write a record for it, as above.
 - **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
   object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it.
-- **More than 16 chains.** The Warning says so and names the delegators that are not recorded. A chain that
+- **More than 16 chains.** The Warning says so and names up to 16 delegators that are not recorded, starting with
+  those that the parent lists as controllers. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
   parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
   for it, as above.
@@ -114,7 +116,9 @@ is on a parent's proof. That returns `true` if the signer may revoke every chain
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
 A parent with a controller that cannot be asked is the exception: its document might list the signer. That
 includes a controller whose DID method has only a key resolver registered, until one that implements
-`IVerificationRelationshipResolver` replaces it.
+`IVerificationRelationshipResolver` replaces it. If you write such a resolver, answer `NotAuthorized` for a
+verification method that it does not understand. If it throws, the proof with that method cannot be ruled out, and the
+answer is `false` until the proof is dropped. The other chains are recorded all the same.
 
 A resolver decides what counts as an answer. `CapabilityValidationException` without an inner exception, and
 the resolution errors `notFound`, `invalidDid`, `invalidDidUrl`, `methodNotSupported` and

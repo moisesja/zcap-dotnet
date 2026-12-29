@@ -233,8 +233,8 @@ public interface IVerificationService
     /// <see cref="RevocationScope.Delegated(string)"/>); the next request then returns true. A proof by a signer
     /// that the parent does not list can never verify, so it does not hold the answer back and its key is not
     /// looked up. That is the resolvers' answer at the time of the call. A proof whose chain is written in a form
-    /// this verifier does not read counts as not checked if its signature verifies: the holder may have the
-    /// original.
+    /// this verifier does not read, or has a signature above the capability that does not verify, counts as not
+    /// checked if its own signature verifies: the holder may have the original.
     /// </para>
     /// <para>
     /// Consequences of scoping: a capability co-signed by several co-controllers of its parent, presented

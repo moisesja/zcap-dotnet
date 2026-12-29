@@ -95,7 +95,8 @@ public sealed class ProofSet
     /// <summary>
     /// This set with every proof written the way verification reads it; the same instance when nothing changes. RDFC
     /// drops a null in an array, and signs the same statement for a purpose written as <c>capabilityDelegation</c> or
-    /// as the IRI that term stands for. So a holder can respell a co-signer's proof, and verification then refuses its
+    /// as the IRI that term stands for. A blank node identifier as a proof's <c>id</c> adds no statement, but DataProofs
+    /// refuses the proof. So a holder can respell a co-signer's proof, and verification then refuses its
     /// chain or passes over it (#195). No supported context defines a prefix or another term for the IRI. A chain entry
     /// of a type that verification does not read, such as a <c>JsonNode</c> set in code, becomes the JSON that was
     /// signed. Verification may follow fewer proofs of the original set, so the two are not interchangeable under a
@@ -111,6 +112,8 @@ public sealed class ProofSet
             var copy = JsonSerializer.Deserialize(JsonSerializer.SerializeToElement(proof, typeInfo), typeInfo)!;
             if (HasPurposeIri(copy))
                 copy.ProofPurpose = CapabilityDelegationPurpose;
+            if (HasBlankId(copy))
+                copy.AdditionalProperties!.Remove("id");
             copy.CapabilityChain = copy.CapabilityChain?.Where(IsReadable).ToArray();
             return copy;
         }
@@ -120,10 +123,23 @@ public sealed class ProofSet
     internal bool IsRespelled => _values.Any(IsRespelledProof);
 
     private static bool IsRespelledProof(Proof proof)
-        => HasPurposeIri(proof) || proof.CapabilityChain?.All(IsReadable) == false;
+        => HasPurposeIri(proof) || HasBlankId(proof) || proof.CapabilityChain?.All(IsReadable) == false;
 
     private static bool HasPurposeIri(Proof proof)
         => string.Equals(proof.ProofPurpose, CapabilityDelegationIri, StringComparison.Ordinal);
+
+    private static bool HasBlankId(Proof proof)
+    {
+        try
+        {
+            return proof.AdditionalProperties is { } extra && extra.TryGetValue("id", out var id) &&
+                   id.ValueKind == JsonValueKind.String && id.GetString()!.StartsWith("_:", StringComparison.Ordinal);
+        }
+        catch (InvalidOperationException)
+        {
+            return false; // not valid UTF-8 or UTF-16, which no signature covers
+        }
+    }
 
     private static bool IsReadable(object? entry)
         => entry is string or Capability or JsonElement { ValueKind: not JsonValueKind.Null };
