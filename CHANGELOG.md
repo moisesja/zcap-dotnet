@@ -38,6 +38,11 @@ some nested objects that 6.0.1 accepted in a capability are refused.
     follow the same two rules; a root from an `IRootCapabilityResolver` that breaks one gives `CouldNotVerify`.
   - `SignCapabilityAsync` refuses a new capability that names its own id anywhere in its extension members, even
     as a plain string. Caveat parameters may still hold it.
+  - A revocation's `metadata` counts towards the inspection limits (depth 64, 65,536 values), which it did not
+    before. A request with more than about 65,500 entries is refused: `SignRevocationAsync` throws
+    `CapabilityValidationException`, `RevokeCapabilityAsync` returns `false`, and the revocation endpoint answers
+    403 (or 413, as before, for a body over 1 MB). The keys are still plain data, so one may be named
+    `allowedAction`. Signed bytes do not change, and revocations already stored stay in force.
 
   An issued capability that names its own id as a plain string keeps working: it can be invoked, delegated and
   revoked. Only altered copies are refused, so present the original to revoke it.
