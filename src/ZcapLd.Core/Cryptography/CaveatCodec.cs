@@ -276,7 +276,7 @@ internal static class CaveatCodec
 
         var node = JsonSerializer.SerializeToNode(caveat, registration.TypeInfo)!.AsObject();
         node["type"] = registration.Type;
-        using var document = JsonDocument.Parse(Jcs.Canonicalize(node));
+        using var document = JsonDocument.Parse(NetCid.JcsCanonicalizer.Canonicalize(node));
         var element = document.RootElement.Clone();
 
         var wrapped = JsonSerializer.SerializeToElement(new[] { element }, ZcapJsonOptions.TypeInfo<JsonElement[]>());
@@ -303,7 +303,7 @@ internal static class CaveatCodec
     /// <summary>Lowercase hex SHA-256 of the RFC 8785 array of ids from the root to a link.</summary>
     internal static string GrantKey(IEnumerable<string> idsFromRoot)
         => Convert.ToHexStringLower(SHA256.HashData(
-            Jcs.Canonicalize(new JsonArray(idsFromRoot.Select(id => (JsonNode?)id).ToArray()))));
+            NetCid.JcsCanonicalizer.Canonicalize(new JsonArray(idsFromRoot.Select(id => (JsonNode?)id).ToArray()))));
 
     /// <summary>The <c>@context</c> entries when it is an array of strings (model or JSON form), else null.</summary>
     internal static IReadOnlyList<string>? ContextUrls(object? context)
@@ -400,7 +400,7 @@ internal static class CaveatCodec
         var magnitude = Math.Abs(number);
         if (magnitude != 0 && (magnitude < MinMagnitude || magnitude > MaxMagnitude))
             return $"number {raw} must be 0 or have a magnitude between 0.0001 and 2^53.";
-        if (!string.Equals(Encoding.UTF8.GetString(Jcs.Canonicalize(value)), raw, StringComparison.Ordinal))
+        if (!string.Equals(Encoding.UTF8.GetString(NetCid.JcsCanonicalizer.Canonicalize(value)), raw, StringComparison.Ordinal))
             return $"number {raw} must be written in its RFC 8785 form.";
         return null;
     }

@@ -61,6 +61,11 @@ and NetDid, and NetCrypto 2.0.0 removes public types. And a did:key spelling tha
   `FluentAssertions` 8.12.1 (with `FluentAssertionsSkill=false`, so a build does not write an AI-agent skill
   into the repository) and `actions/upload-artifact` v7. The JavaScript interop peer `@digitalbazaar/zcap`
   moves 9.0.1 → 9.0.3.
+- RFC 8785 canonicalization calls NetCid 1.7.0 directly, and the internal helper that replaced its `JsonNode`
+  overload under native AOT is gone (#177). When a node held an object parsed with case-insensitive member names
+  and two of its names differed only in case, that helper could write an unpaired surrogate as U+FFFD instead of
+  refusing it. No zcap code path builds such a node. Revocation keys, caveat grant keys, caveat contexts and
+  caveat JSON are byte-identical to 6.0.1.
 
 ## [6.0.1] - 2026-11-10
 

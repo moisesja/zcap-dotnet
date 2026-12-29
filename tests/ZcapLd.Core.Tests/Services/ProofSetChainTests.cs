@@ -161,6 +161,20 @@ public class ProofSetChainTests
         result.Message.Should().Contain(VerificationService.MaxChainCandidates.ToString());
     }
 
+    [Fact(DisplayName = "A capability larger than NetCid's default output limit still verifies")]
+    public async Task CapabilityOverOneMebibyte_StillVerifies()
+    {
+        // The chain search keys each link by its canonical JSON. That comparison needs its own, larger limit:
+        // with the default, a legitimate long chain with long action lists would be reported as CouldNotVerify.
+        var alice = _did.GenerateDidKey();
+        var root = await TestRoots.CreateAndRegisterRootAsync(_caps, _did, alice, Target);
+        var large = Delegated($"urn:uuid:{Guid.NewGuid()}", root.Id, _did.GenerateDidKey());
+        large.AllowedAction = new[] { "read", new string('x', NetCid.JcsCanonicalizer.DefaultMaxOutputByteLength) };
+        var signed = await SignAsync(large, alice, new object[] { root.Id }, DateTime.UtcNow);
+
+        (await Verifier().VerifyCapabilityChainDetailedAsync(signed)).Outcome.Should().Be(VerificationOutcome.Valid);
+    }
+
     [Theory(DisplayName = "A junk proof whose embedded parent does not parse does not hide the valid proof")]
     [InlineData(true)]
     [InlineData(false)]

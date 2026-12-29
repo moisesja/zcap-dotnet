@@ -95,7 +95,7 @@ internal sealed class CaveatTypeRegistration
                 [type] = new JsonObject { ["@id"] = typeIri, ["@context"] = scoped },
             },
         };
-        return Encoding.UTF8.GetString(Jcs.Canonicalize(context));
+        return Encoding.UTF8.GetString(NetCid.JcsCanonicalizer.Canonicalize(context));
     }
 
     private static HashSet<string> LoadReservedTerms()
