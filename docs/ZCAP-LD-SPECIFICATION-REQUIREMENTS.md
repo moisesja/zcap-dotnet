@@ -106,8 +106,8 @@ The bounded scan includes capability/proof extension JSON: `@nest`, `@graph`,
 predicate. Keys that are JSON-LD keywords (other than `@context`) or IRIs are refused
 in every profile, because they can restate `allowedAction` or `expires` where the
 verifier's model does not read them. For the same reason, a nested object may not carry
-the id of the capability that contains it, and `allowedAction`, `invocationTarget` and
-`parentCapability` may appear only on a capability or its proof. Signing also refuses a new
+the id of the capability that contains it, and `allowedAction`, `invocationTarget`,
+`parentCapability` and `capabilityChain` may appear only on a capability or its proof. Signing also refuses a new
 capability that names its own id in an extension member; verification accepts that as a
 plain string. `RestatedTermTests` covers these rules. Capability and proof contexts are limited to zcap/v1 and supported suite
 contexts; inline aliases and unrelated offline vocabularies are refused even by
@@ -142,7 +142,8 @@ Fields the verifier keys on must be signed in every profile: envelope `created` 
 the suite context, ids must be normalized absolute IRIs, and a proof-set link verifies only with
 the proof whose chain named its parent. Each chain the proofs name is tried, up to 16
 (`SignedBindingTests`, `ProofSetChainTests`). A null proof extension member is unsigned and is
-refused on every proof path (`NullProofMemberTests`).
+refused on every proof path (`NullProofMemberTests`). So is a delegation proof in an object
+nested in a capability or proof member, where it hides a co-signer (`MovedProofTests`).
 
 ## Revocation and optional verifier policies
 

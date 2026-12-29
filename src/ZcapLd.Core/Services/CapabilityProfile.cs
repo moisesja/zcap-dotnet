@@ -34,8 +34,9 @@ internal static class CapabilityProfile
         "An object nested in a capability may not carry that capability's own id: it can hold signed terms, such as " +
         "allowedAction or expires, that the verifier does not read.";
     internal const string NestedAuthorityMessage =
-        "allowedAction, invocationTarget and parentCapability may not appear in an object nested in a capability or " +
-        "proof member: there they can hide a signed restriction or describe a second capability.";
+        "allowedAction, invocationTarget, parentCapability and capabilityChain may not appear in an object nested in a " +
+        "capability or proof member: there they can hide a signed restriction or a co-signer's proof, or describe a " +
+        "second capability.";
     internal const string OwnIdMentionMessage =
         "A new capability may not name its own id in an extension member: a holder could move signed terms, such as " +
         "allowedAction, under that reference.";
@@ -56,10 +57,12 @@ internal static class CapabilityProfile
 
     // Terms with no use outside a capability or its proof. controller and expires are absent on purpose:
     // a verification-method object may carry a controller, and the id rule already keeps both from being
-    // hidden from their own capability.
+    // hidden from their own capability. capabilityChain marks a delegation proof: where a signed proof member
+    // names the capability embedded in that proof, a holder can move one of that capability's proofs into an
+    // object there, and the model no longer sees the co-signer (#195).
     private static readonly HashSet<string> AuthorityTerms = new(StringComparer.Ordinal)
     {
-        "allowedAction", "invocationTarget", "parentCapability"
+        "allowedAction", "invocationTarget", "parentCapability", "capabilityChain"
     };
 
     internal static bool IsSupportedProof(Proof? proof, CaveatTypeRegistry? caveats = null)

@@ -308,8 +308,8 @@ uses `expires`, `allowedAction`, and `invocationTarget` to restrict delegated au
 Without a caveat registry, `caveat` fields are rejected, including unknown types, empty arrays
 and null values, throughout embedded chains. Equivalent absolute-IRI/prefixed keys and nested
 restriction nodes are rejected too: an object inside a capability may not carry that capability's
-own id, or an `allowedAction`, `invocationTarget` or `parentCapability`. A new capability may not name
-its own id in an extension member. Capability/proof contexts are limited to zcap/v1, the
+own id, or an `allowedAction`, `invocationTarget`, `parentCapability` or `capabilityChain`. A new capability may not
+name its own id in an extension member. Capability/proof contexts are limited to zcap/v1, the
 supported proof-suite contexts and, when enabled, the generated caveat contexts. Inline aliases
 are unsupported. Profile inspection is bounded to depth 64 and 65,536 visited values per scan;
 exceeding those limits produces a distinct resource-limit diagnostic. There is no remote

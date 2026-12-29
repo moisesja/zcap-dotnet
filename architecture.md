@@ -81,17 +81,20 @@ ZCAP specification limits. Extension JSON is scanned too:
 JSON-LD nesting or a nested object sharing the capability ID can contribute the
 same restricted RDF property.
 
-RDFC signs statements, not their position in the JSON, so three rules keep a capability's own terms where the
-model reads them (#175). The first two apply to signing and verification, to embedded ancestors and trusted roots:
+RDFC signs statements, not their position in the JSON, so three rules keep a capability's own terms and proofs
+where the model reads them (#175, #195). The first two apply to signing and verification, to embedded ancestors and trusted roots:
 
 - An object nested in a capability's extension members, at any depth, may not carry that capability's id.
   Otherwise, where the delegator signed a reference to that id (`"publicAlias": "<own id>"`), a holder could move
   `allowedAction` or `expires` under it.
-- `allowedAction`, `invocationTarget` and `parentCapability` may appear only on a capability or its proof. The id
-  rule cannot see the case where a capability describes a second one that refers back to it: the holder writes
-  the second at the top and nests the first, whose id then differs from the outer one. `controller` and `expires`
-  are not on this list. Verification-method objects carry `controller`, and the id rule keeps both from being
-  hidden.
+- `allowedAction`, `invocationTarget`, `parentCapability` and `capabilityChain` may appear only on a capability or
+  its proof. The id rule cannot see the case where a capability describes a second one that refers back to it: the
+  holder writes the second at the top and nests the first, whose id then differs from the outer one. Nor can it see
+  a proof member that names the capability embedded in that proof. There a holder can put an object and move one of
+  the embedded capability's proofs into it: the signature still verifies, but the co-signer is gone from the model,
+  so revoking the parent as taken from that copy misses the co-signer's scope (#195). Only proofs can move that way,
+  because the embedded capability's own signature covers its other terms. `controller` and `expires` are not on this
+  list. Verification-method objects carry `controller`, and the id rule keeps both from being hidden.
 - `SignCapabilityAsync` refuses a capability that names its own id in any extension member, even as a string,
   because 6.x verifiers accept altered copies of it. Verification accepts the plain string: it is harmless once
   altered copies are refused, and the capability must stay revocable. Parents in the chain are not held to this

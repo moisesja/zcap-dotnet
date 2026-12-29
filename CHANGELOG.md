@@ -180,6 +180,12 @@ delegating from a delegated capability that has none.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation
   request that carries one is refused, and signing over a parent that carries one throws
   `CapabilityValidationException`. To migrate, remove the member: the signature does not cover it.
+- **A co-signer's proof cannot be moved out of sight (#195).** If another stack signs a proof with a member that
+  names the capability embedded in that proof, a holder could move one of the embedded capability's proofs into
+  that member. The signature still verified, but the co-signer was no longer seen, so revoking the parent as
+  taken from the altered copy left the original valid. `capabilityChain` in an object nested in a capability or
+  proof member is now `MalformedCapability`. zcap never writes such a member. The original copy verifies and can
+  be revoked as before. To revoke a co-signed parent, verify the copy you take it from first.
 
 ### Changed
 
