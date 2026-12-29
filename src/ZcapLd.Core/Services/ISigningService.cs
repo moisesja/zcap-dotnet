@@ -17,6 +17,8 @@ public interface ISigningService
     /// <param name="proofPurpose">The purpose of the proof</param>
     /// <param name="capabilityChain">The capability chain for delegation proofs</param>
     /// <returns>The signed proof</returns>
+    /// <exception cref="Exceptions.CapabilityValidationException">The capability uses unsupported content, or
+    /// names its own id in an extension member (#175).</exception>
     Task<Proof> SignCapabilityAsync(
         Capability capability,
         string signerDid,

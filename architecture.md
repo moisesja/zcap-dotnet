@@ -71,7 +71,28 @@ large action lists. Exceeding these resource limits reports a distinct diagnosti
 instead of an unsupported-vocabulary message. These are local resource limits, not
 ZCAP specification limits. Extension JSON is scanned too:
 JSON-LD nesting or a nested object sharing the capability ID can contribute the
-same restricted RDF property. Absolute-IRI and `sec:caveat` keys are always rejected; the
+same restricted RDF property.
+
+RDFC signs statements, not their position in the JSON, so three rules keep a capability's own terms where the
+model reads them (#175). The first two apply to signing and verification, to embedded ancestors and trusted roots:
+
+- An object nested in a capability's extension members, at any depth, may not carry that capability's id.
+  Otherwise, where the delegator signed a reference to that id (`"publicAlias": "<own id>"`), a holder could move
+  `allowedAction` or `expires` under it.
+- `allowedAction`, `invocationTarget` and `parentCapability` may appear only on a capability or its proof. The id
+  rule cannot see the case where a capability describes a second one that refers back to it: the holder writes
+  the second at the top and nests the first, whose id then differs from the outer one. `controller` and `expires`
+  are not on this list. Verification-method objects carry `controller`, and the id rule keeps both from being
+  hidden.
+- `SignCapabilityAsync` refuses a capability that names its own id in any extension member, even as a string,
+  because 6.x verifiers accept altered copies of it. Verification accepts the plain string: it is harmless once
+  altered copies are refused, and the capability must stay revocable. Parents in the chain are not held to this
+  rule, so such a capability can still be delegated.
+
+The id comparison is exact. That is enough because DataProofs refuses a document with an IRI it would respell. A
+proof's own terms need no such rule: DataProofs refuses a proof whose id anything refers to.
+
+Absolute-IRI and `sec:caveat` keys are always rejected; the
 compact `caveat` key is rejected (including null/empty values) unless a registry is configured.
 Then it is admitted only at a capability's top level, and `CaveatCodec` checks it: registered
 types, declared parameters only, the type's context in that object's own `@context`, and JSON

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using ZcapLd.Core.Cryptography;
 using ZcapLd.Core.Models;
 
@@ -12,15 +14,13 @@ namespace ZcapLd.Core.Tests.Helpers;
 /// </summary>
 internal static class RawProofSigner
 {
-    private const string ProofType = "Ed25519Signature2020";
-
     public static async Task<Proof> SignCapabilityAsync(
         InMemoryDidProvider keys, Capability capability, string signerDid, object[] capabilityChain,
         IDocumentCanonicalizer? canonicalizer = null)
     {
         var proof = new Proof
         {
-            Type = ProofType,
+            Type = await ProofTypeForAsync(keys, signerDid),
             Created = ZcapTimestamps.Format(DateTime.UtcNow),
             ProofPurpose = Proof.CapabilityDelegationPurpose,
             VerificationMethod = await keys.GetVerificationMethodAsync(signerDid),
@@ -40,7 +40,7 @@ internal static class RawProofSigner
     {
         var proof = new Proof
         {
-            Type = ProofType,
+            Type = await ProofTypeForAsync(keys, signerDid),
             Created = ZcapTimestamps.Format(DateTime.UtcNow),
             ProofPurpose = proofPurpose,
             VerificationMethod = await keys.GetVerificationMethodAsync(signerDid),
@@ -54,4 +54,36 @@ internal static class RawProofSigner
         proof.ProofValue = MultibaseCodec.Encode((await keys.SignAsync(signerDid, payload)).Signature);
         return proof;
     }
+
+    /// <summary>Signs a Data Integrity invocation: the proof alone carries the capability, action and target.</summary>
+    public static async Task<JsonObject> SignDataIntegrityInvocationAsync(
+        InMemoryDidProvider keys, Capability capability, string action, string signerDid)
+    {
+        var key = await keys.ResolvePublicKeyAsync(signerDid);
+        var suite = ZcapSuiteCatalog.GetByKeyType(key.KeyType)!;
+        var document = new JsonObject
+        {
+            ["@context"] = new JsonArray(ZcapSuiteCatalog.ZcapContextUrl, suite.ContextUrl),
+            ["id"] = $"urn:uuid:{Guid.NewGuid()}",
+            ["type"] = "https://w3id.org/zcap#CapabilityInvocationRequest",
+        };
+        var proof = new Proof
+        {
+            Type = suite.ProofType,
+            Created = ZcapTimestamps.Format(DateTime.UtcNow),
+            ProofPurpose = Proof.CapabilityInvocationPurpose,
+            VerificationMethod = await keys.GetVerificationMethodAsync(signerDid),
+            Capability = InvocationCapability.FromCapability(capability),
+            CapabilityAction = action,
+            InvocationTarget = capability.InvocationTarget,
+            ProofValue = string.Empty,
+        };
+        proof.ProofValue = await new LegacyProofCrypto().CreateProofValueAsync(document, proof, new DidSignerAdapter(
+            keys, signerDid, ResolvedKeyTypeMap.ToNetCryptoKeyType(key.KeyType), suite.ProofType, key.PublicKeyBytes));
+        document["proof"] = JsonSerializer.SerializeToNode(proof, ZcapJsonOptions.Default);
+        return document;
+    }
+
+    private static async Task<string> ProofTypeForAsync(InMemoryDidProvider keys, string signerDid)
+        => ZcapSuiteCatalog.GetByKeyType((await keys.ResolvePublicKeyAsync(signerDid)).KeyType)!.ProofType;
 }
