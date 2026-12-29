@@ -301,6 +301,27 @@ public class UncheckedCoSignerRevocationTests
         Warnings.Should().BeEmpty();
     }
 
+    [Theory(DisplayName = "A resolver that says a co-signer cannot exist is believed")]
+    [InlineData("notFound")]
+    [InlineData("invalidDid")]
+    [InlineData("invalidDidUrl")]
+    [InlineData("methodNotSupported")]
+    [InlineData("representationNotSupported")]
+    [InlineData("no such key")]
+    public async Task CoSignerThatNeverResolves_DoesNotWithholdSuccess(string answer)
+    {
+        var leaf = await CoSignedAsync();
+        if (answer == "no such key")
+            _keys.Fail(leaf.Bob, new CapabilityValidationException(answer));
+        else
+            _controllers.Down[leaf.Bob] = () => VerificationRelationshipAuthorizationResult.NotResolvable(answer, "never");
+
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+
+        (await RecordAsync(leaf.Capability, leaf.Bob)).Should().BeNull();
+        Warnings.Should().BeEmpty();
+    }
+
     [Theory(DisplayName = "A lookup that fails once is settled by another proof of the same signer")]
     [InlineData("ABB", 1, "network")]
     [InlineData("BBA", 1, "network")]
