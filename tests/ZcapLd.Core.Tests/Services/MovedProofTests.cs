@@ -115,6 +115,41 @@ public class MovedProofTests
         await delegating.Should().ThrowAsync<CapabilityValidationException>();
     }
 
+    [Theory(DisplayName = "A co-signer's proof moved into the capability member of a delegation proof is refused")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MovedIntoCapabilityMember_IsRefused(bool oneLevelDeeper)
+    {
+        // Only an invocation embeds a capability there. A delegation proof of another stack may name the parent.
+        var chain = await ChainAsync();
+        chain.Leaf.Proof!.Primary.Capability = chain.Parent.Id;
+        await ProofMemberSigner.ResignAsync(_did, chain.Leaf, chain.Middle, Member, JsonSerializer.SerializeToElement(chain.Middle));
+        var copy = oneLevelDeeper
+            ? await _caps.DelegateCapabilityAsync(chain.Leaf, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1))
+            : chain.Leaf;
+        var altered = CapabilityJson.Edit(copy, json =>
+        {
+            var proof = oneLevelDeeper ? json["proof"]!["capabilityChain"]!.AsArray()[^1]!["proof"]! : json["proof"]!;
+            var embedded = proof["capabilityChain"]![1]!;
+            var moved = embedded.DeepClone();
+            moved["proof"] = embedded["proof"]![1]!.DeepClone();
+            embedded["proof"] = embedded["proof"]![0]!.DeepClone();
+            proof["capability"] = moved;
+        });
+
+        (await Verifier().VerifyCapabilityChainDetailedAsync(copy)).Outcome.Should().Be(VerificationOutcome.Valid);
+        (await Verifier().VerifyCapabilityProofDetailedAsync(copy)).Outcome.Should().Be(VerificationOutcome.Valid);
+        foreach (var result in new[]
+                 {
+                     await Verifier().VerifyCapabilityChainDetailedAsync(altered),
+                     await Verifier().VerifyCapabilityProofDetailedAsync(altered),
+                 })
+        {
+            result.Outcome.Should().Be(VerificationOutcome.MalformedCapability);
+            result.Message.Should().Contain(CapabilityProfile.NestedAuthorityMessage);
+        }
+    }
+
     [Fact(DisplayName = "The same move inside an invocation proof is refused")]
     public async Task MovedCoSignerProof_InAnInvocationProof_IsRefused()
     {
