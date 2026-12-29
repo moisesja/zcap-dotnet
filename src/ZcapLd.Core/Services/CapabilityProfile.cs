@@ -212,12 +212,15 @@ internal static class CapabilityProfile
         // A null member makes no RDF statement, so a holder could add one to a signed proof (#176). A null inside the
         // metadata is data like its other values: it is part of the signed literal, and the revocation path refuses
         // every metadata value that is not a string.
+        // The verifier reads a proof's own expires, so a wrong JSON type refuses the capability in both forms. A string
+        // that is not a date, or has passed, fails that proof only (#176).
         bool CheckProofMember(string name, JsonElement value, int depth) => name switch
         {
             "@context" => Fail(Malformed(ProofContextMessage)),
             Proof.RevocationMetadataField => value.ValueKind == JsonValueKind.Object && CheckLiteral(value, depth + 1),
             _ => CheckProperty(name, value, depth) &&
-                 (value.ValueKind != JsonValueKind.Null || Fail(Malformed(NullProofMemberMessage))),
+                 (value.ValueKind != JsonValueKind.Null || Fail(Malformed(NullProofMemberMessage))) &&
+                 (name != Proof.ExpiresField || value.ValueKind == JsonValueKind.String || Fail(Malformed(ProofMemberTypeMessage))),
         };
 
         // A JSON literal: only the inspection limits apply.

@@ -883,6 +883,11 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                     "Invoker is not authorized by the capability's controller for capabilityInvocation.");
 
+            // 10. Read the proof's own expires again: the lookups since step 2 may have been slow, and an
+            // invocation that has expired must not use up its nonce (#176).
+            if (CheckInvocationProofExpires(proof) is { } expiredMeanwhile)
+                return expiredMeanwhile;
+
             // 11. Replay protection keyed on the application document id (the spec's invocation id /
             // nonce), validated as a signed, normalized IRI before step 1a.
             if (await _nonceStore.TryMarkAsUsedAsync(nonce, DateTime.UtcNow.Add(_nonceWindow)))
@@ -948,6 +953,13 @@ public class VerificationService : IVerificationService
             // specific failure reason (revoked / attenuation / chain-too-long / …) unchanged.
             if ((CapabilityProfile.Validate(capability, caveats: _caveats) ?? CapabilityProfile.Validate(explicitRoot, caveats: _caveats)) is { } profileFailure)
                 return profileFailure;
+
+            // The proof's own expires, before any lookup, as for a Data Integrity invocation: one that has
+            // expired costs no resolver call (#176). Step 7 reads it again. Step 2 reports a wrong purpose.
+            if (invocation.Proof is { ProofPurpose: Proof.CapabilityInvocationPurpose } invocationProof &&
+                CheckInvocationProofExpires(invocationProof) is { } expired)
+                return expired;
+
             var (chainResult, chain) = await BuildAndVerifyChainAsync(capability, explicitRoot);
             if (chain is null)
                 return chainResult;
@@ -1040,6 +1052,11 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                     "Invoker is not authorized by the capability's controller for capabilityInvocation.");
 
+            // 7. Read the proof's own expires again: the lookups above may have been slow, and an invocation
+            // that has expired must not use up its nonce (#176).
+            if (CheckInvocationProofExpires(invocation.Proof) is { } expiredMeanwhile)
+                return expiredMeanwhile;
+
             // 8. Replay protection: reject if this invocation nonce has been seen before
             var nonceExpiry = DateTime.UtcNow.Add(_nonceWindow);
             if (await _nonceStore.TryMarkAsUsedAsync(invocation.Id, nonceExpiry))
@@ -1119,6 +1136,16 @@ public class VerificationService : IVerificationService
             return ProofExpiry.Malformed;
         return expiresAt < DateTime.UtcNow ? ProofExpiry.Passed : ProofExpiry.NotPassed;
     }
+
+    /// <summary>
+    /// <see cref="VerificationOutcome.StaleProof"/> for an invocation proof whose own <c>expires</c> has passed
+    /// or is not a timestamp, else null (#176). Both invocation formats read it before the first lookup and
+    /// again just before the nonce is used.
+    /// </summary>
+    private static VerificationResult? CheckInvocationProofExpires(Proof proof)
+        => ReadProofExpiry(proof) == ProofExpiry.NotPassed
+            ? null
+            : VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
 
     /// <summary>
     /// The failure of a delegation proof whose own <c>expires</c> has passed

@@ -74,7 +74,8 @@ Freshness, controller authorization, signature validity, native restrictions,
 revocation and nonce replay checks apply. Invocation `created` must be parseable,
 within the nonce window, and no more than the configured skew in the future.
 Delegation proofs are durable and have no lower freshness bound. Any proof's own
-`expires`, when present, must be parseable and not have passed on the verifier's clock.
+`expires`, when present, must be a string with a parseable date that has not passed on the
+verifier's clock.
 
 The spec does not define outcomes for a key that cannot be resolved. This library denies a proof
 whose key can never resolve and reports a resolver failure as `CouldNotVerify` (#179), for invokers
@@ -153,7 +154,8 @@ The verifier offers opt-in expiration ceilings (three months by default), requir
 delegation `created`, and unknown-root-field rejection. Expiration ceiling and
 delegation-time policy carve-outs for revocation remain separate from the always-on
 unsupported-caveat rejection. A delegation proof's own `expires` is always enforced for
-authorization and never for revocation; the request's own is enforced. See
+authorization, and revocation ignores a date that has passed or is malformed. A value that is not
+a string is unsupported content on every path. The revocation request's own is enforced. See
 `VerificationServicePolicyTests`, `VerificationServiceDelegationFreshnessTests`,
 `ProofExpiryTests` and the revocation tests.
 

@@ -26,6 +26,9 @@ RDF statement, so the signature still verified.
 - **E.** A revocation request's own `expires` is enforced. The delegation proofs of the presented chain are exempt,
   for chain authorization and for the co-signers recorded. The standalone path's ancestor walk enforces.
 - **F.** Null proof members are refused on every proof path.
+- **G.** The owner decided on 2026-12-29: the last read of a capability's own `expires` and of a delegation proof's `expires`
+  stays where it is, after the delegators are resolved. Only the invocation's own `expires` is read later.
+  `architecture.md` states the last read of all three.
 
 Not included: the loose `ZcapTimestamps` parser, and null members on the capability itself.
 
@@ -41,9 +44,12 @@ Not included: the loose `ZcapTimestamps` parser, and null members on the capabil
 - [x] Rebased on #175: one null rule in `CheckProofMember`, shared by typed and wire proofs
 - [x] Rebased on #179: `Revoked`, then `CouldNotVerify`, then the last failure; tests for each interaction
 - [x] Everything run again, and a new red-team agent in two rounds, before and after the rebase on #179
-- [ ] PR
+- [x] PR #198
+- [x] First review: the three points below, with tests, mutations, a red-team pass and every suite again
 
 ## Results
+
+Before the review. The numbers after it are under "First review".
 
 | Check | Result |
 |---|---|
@@ -91,11 +97,33 @@ order predicts.
    still checked before the resolver sees it.
 2. *Documented.* The date is last read after the last delegator is resolved. It can still pass while the revocation
    store, the invoker's DID or a caveat handler answers, exactly like the capability's own `expires`.
-3. *Accepted.* If 15 proofs of one set lapse while the search is running, they still count. The same document verifies
-   a moment later.
-
-**Difference from decision D.** A non-string `expires` on a proof inside a wire-JSON parent fails that candidate
-only, not the whole capability. It still never verifies.
+3. *Accepted, documented.* Proofs that lapse while the search is running still count. A retry filters them out.
 
 **Null inside `revocationMetadata`.** Allowed by the profile, because the metadata is one signed JSON literal and its
 content is data. The revocation path then refuses the request, as for every metadata value that is not a string.
+
+## First review
+
+1. **A non-string `expires` got different answers typed and as wire JSON.** It failed one candidate on the wire, against
+   decision D. `CheckProofMember`, which both forms share, now requires a string, after the null rule so that null keeps
+   its own message. No other member changes. A malformed string still fails its own proof only.
+2. **The invocation's own date was read at different times in the two formats.** Both now read it before the first
+   lookup and again just before the nonce store is asked. An invocation that expires during a lookup is `StaleProof` and
+   keeps its nonce. The early read makes the envelope report `StaleProof` before any failure of the chain, as the Data
+   Integrity format already did. The order in which the envelope checks `created` and the proof purpose is unchanged.
+3. **The 16-chain rule promised too much.** `architecture.md` and the changelog now say that a link's proofs are filtered
+   once, when the search reaches the link, that proofs expiring during the search can still count, and that a retry can
+   then succeed.
+
+A new red-team agent looked at both invocation paths: slow lookups at every step, 24 concurrent calls with one nonce,
+caveat handlers, 15 proof members with 14 JSON values each, and other spellings of the member. It found no defect in the
+change. It found four inaccurate passages in the documentation, which are corrected.
+
+| Check | Result |
+|---|---|
+| New cases on the reviewed code (1f247ee) | 15 of 23 fail; the other 8 are controls |
+| `dotnet build` / `dotnet test ZcapLd.sln` (Release) | No warnings; 1394 Core and 89 ASP.NET tests pass |
+| `ZcapLd.Interop.Tests`, `run-interop.sh` | 1 test; 12 + 118 checks pass |
+| Examples, demo walkthrough, file-based app | 18 checks, exit 0, 12 checks |
+| Native AOT sample (osx-arm64) | 18 checks; warnings only from Newtonsoft.Json |
+| 11 guards removed or altered, one at a time | Each makes at least one new test fail |

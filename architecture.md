@@ -112,8 +112,9 @@ could otherwise hide a signed `allowedAction` or `expires` from the model. Under
 type names outside caveat entries are refused too. A revocation proof's `revocationMetadata` is a JSON
 literal: it must be an object, its values count towards the inspection limits, and none of these rules
 look at its member names. One check applies the vocabulary rules to a proof's extension members in both
-forms, typed and wire JSON. The JSON types of members that DataProofs models, such as `domain`, are
-checked once an embedded ancestor has been parsed. The exemption admits nothing into a delegation
+forms, typed and wire JSON, and requires a proof's own `expires` to be a string. The JSON types of the
+other members that DataProofs models, such as `domain`, are checked once an embedded ancestor has been
+parsed. The exemption admits nothing into a delegation
 proof. A capability may not carry the context that defines the term, so DataProofs refuses the proof
 (`ProofMemberParityTests`).
 Contexts on capabilities/proofs must be zcap/v1, a supported proof suite or a registered caveat
@@ -269,16 +270,41 @@ compared with the verifier's clock and without skew, as the capability's is, nev
 invocation's `created`: the invoker chooses that and could backdate it to revive an expired
 delegation. On a delegation proof, a passed date is `Expired` and an unparseable one is
 `InvalidProofTime`; on an invocation proof both are `StaleProof`. It fails that proof alone, so
-another member of the set can still authorize. When verifying, the chain search does not follow such
-a proof, at any level, and it neither counts toward the 16 chains nor costs a key lookup. So a parent
-renewed under the same id does not hide behind copies whose proofs have expired, however many chains
-lead to them. The search reports the date only when it had no other chain to try. The date is read
-again after the last delegator's key and controller have been resolved, because a slow DID host could
-otherwise carry the call past it. Nothing reads it after that, so, like the capability's own
-`expires`, it can still pass while the revocation store, the invoker's DID or a caveat handler
-answers. The standalone path reads it again after each proof's own lookups. That path applies it to
-ancestors too, although it skips their `created`: otherwise a co-signer's expired proof would be an
-unrevoked route around a parent revoked under the other co-signer.
+another member of the set can still authorize. A value that is not a JSON string is
+`MalformedCapability` for the whole capability, typed or as wire JSON, as a null member is.
+
+When verifying, the chain search does not follow a delegation proof whose date has passed or cannot be
+parsed, at any level: such a proof neither counts toward the 16 chains nor costs a key lookup. So a
+parent renewed under the same id does not hide behind copies whose proofs have expired, however many
+chains lead to them. The search filters a link's proofs once, when it reaches that link, so this covers
+the proofs that have expired by then. Proofs that expire while the search is running can still count,
+and if they fill the limit before a valid chain is tried, verification fails closed. A retry can then
+succeed, because it filters them out. The search reports the date only when it had no other chain to
+try.
+
+A slow DID host could carry a call past a date, so these dates are read again after lookups. For a
+chain or an invocation, the last reads are:
+
+- **A capability's own `expires`**: for each link, after that link's delegator has been resolved. The
+  chain is walked from the root, so the leaf comes last, and it cannot outlive its ancestors.
+- **A delegation proof's own `expires`**: after the key and controller of the last delegator have
+  been resolved.
+- **An invocation proof's own `expires`**: after the invoker's key and controller have been resolved,
+  just before the nonce store is asked. An invocation that has expired by then does not use up its
+  nonce.
+
+So the first two can still pass while the revocation store, the invoker's DID, the nonce store or a
+caveat handler answers, and the third while the nonce store or a caveat handler does. The standalone
+path starts at the leaf and reads both dates of a link after that link's own lookups, so there they
+can also pass while an ancestor is resolved.
+
+Both invocation formats also read the invocation's date before the first lookup, so one that has
+already expired costs none. It is then `StaleProof` even if its chain is revoked or could not be
+checked.
+
+The standalone path applies a proof's `expires` to ancestors too, although it skips their `created`:
+otherwise a co-signer's expired proof would be an unrevoked route around a parent revoked under the
+other co-signer.
 
 Revocation authorization intentionally exempts the expiration ceiling, a missing `expires`, the
 delegation-`created` checks and a delegation proof's own `expires` so removing authority remains

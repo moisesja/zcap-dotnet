@@ -84,6 +84,14 @@ public class ProofMemberParityTests
         { "example:term", "\"x\"", CapabilityProfile.KeywordKeyMessage },
         // A null extension member is unsigned (#176). One that Proof models reads as absent.
         { "expires", "null", CapabilityProfile.NullProofMemberMessage },
+        // The date must be a string in both forms (#176). Whether it is a date, and has passed, is decided per proof.
+        { "expires", "123", CapabilityProfile.ProofMemberTypeMessage },
+        { "expires", "true", CapabilityProfile.ProofMemberTypeMessage },
+        { "expires", "[]", CapabilityProfile.ProofMemberTypeMessage },
+        { "expires", """{"value":"2099-01-01T00:00:00Z"}""", CapabilityProfile.ProofMemberTypeMessage },
+        { "expires", """{"allowedAction":"read"}""", CapabilityProfile.NestedAuthorityMessage },
+        { "expires", "\"garbage\"", null },
+        { "expires", "\"2020-01-01T00:00:00Z\"", null },
         { "domain", "null", CapabilityProfile.NullProofMemberMessage },
         { "publicAlias", "null", CapabilityProfile.NullProofMemberMessage },
         { "revocationReason", "null", CapabilityProfile.NullProofMemberMessage },

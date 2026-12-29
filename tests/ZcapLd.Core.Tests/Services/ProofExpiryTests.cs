@@ -1,9 +1,14 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using NetCrypto;
+using NetDid.Core.Model;
+using NetDid.Core.Resolution;
 using Xunit;
 using ZcapLd.Core.Cryptography;
+using ZcapLd.Core.Exceptions;
 using ZcapLd.Core.Models;
 using ZcapLd.Core.Services;
 using ZcapLd.Core.Tests.Helpers;
@@ -212,6 +217,65 @@ public class ProofExpiryTests
         {
             (await Verifier().VerifyCapabilityChainDetailedAsync(candidate)).Outcome.Should().Be(VerificationOutcome.Valid);
             (await Verifier().VerifyCapabilityProofDetailedAsync(candidate)).Outcome.Should().Be(VerificationOutcome.Valid);
+        }
+    }
+
+    // Each leaf proof embeds its own copy of the parent, and one copy's proof carries the member under test.
+    [Theory(DisplayName = "An expires that is not a string refuses the whole capability, and a malformed string only its own proof")]
+    [InlineData("123", true)]
+    [InlineData("123", false)]
+    [InlineData("true", true)]
+    [InlineData("{}", false)]
+    [InlineData("\"garbage\"", true)]
+    [InlineData("\"garbage\"", false)]
+    [InlineData("\"2099-01-01T00:00:00Z\"", true)]
+    public async Task ExpiresInOneCopyOfAParent_TypedAndWire_SameAnswer(string expires, bool alteredFirst)
+    {
+        var (root, parent, owner, middle) = await LinkAsync();
+        var holder = _did.GenerateDidKey();
+        var altered = Wire(parent);
+        using var value = JsonDocument.Parse(expires);
+        if (value.RootElement.ValueKind == JsonValueKind.String)
+            await ProofMemberSigner.ResignAsync(_did, altered, owner, "expires", value.RootElement.Clone());
+        else // not signed again: the profile check comes before any signature
+            altered.Proof!.Primary.AdditionalProperties = new() { ["expires"] = value.RootElement.Clone() };
+
+        var link = await _caps.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(1));
+        var copies = alteredFirst ? new[] { altered, parent } : new[] { parent, altered };
+        var proofs = new List<Proof>();
+        foreach (var copy in copies)
+            proofs.Add(await RawProofSigner.SignCapabilityAsync(_did, link, middle, [root.Id, copy]));
+        link.Proof = ProofSet.FromValues(proofs.ToArray());
+
+        var expected = value.RootElement.ValueKind == JsonValueKind.String
+            ? VerificationOutcome.Valid : VerificationOutcome.MalformedCapability;
+        foreach (var candidate in new[] { link, Wire(link) })
+        {
+            var invocation = new Invocation
+            {
+                Capability = InvocationCapability.FromCapability(candidate),
+                CapabilityAction = "read",
+                InvocationTarget = candidate.InvocationTarget,
+            };
+            invocation.Proof = await RawProofSigner.SignInvocationAsync(_did, invocation, holder);
+            var document = await RawProofSigner.SignDataIntegrityInvocationAsync(_did, candidate, "read", holder);
+
+            (await Verifier().VerifyCapabilityChainDetailedAsync(candidate)).Outcome.Should().Be(expected);
+            (await Verifier().VerifyCapabilityProofDetailedAsync(candidate)).Outcome.Should().Be(expected);
+            (await Verifier().VerifyInvocationDetailedAsync(invocation, candidate)).Outcome.Should().Be(expected);
+            (await Verifier().VerifyCapabilityInvocationDetailedAsync(document, "read", [candidate.InvocationTarget]))
+                .Outcome.Should().Be(expected);
+
+            // Unsupported content is refused for revocation and delegation too; a date is not.
+            var supported = expected == VerificationOutcome.Valid;
+            var request = await _signing.SignRevocationAsync(candidate.Id, middle, candidate.InvocationTarget);
+            (await Verifier().RevokeCapabilityAsync(candidate, request)).Should().Be(supported);
+            var delegation = () => _caps.DelegateCapabilityAsync(
+                candidate, _did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddHours(1), signerDid: holder);
+            if (supported)
+                await delegation.Should().NotThrowAsync();
+            else
+                await delegation.Should().ThrowAsync<CapabilityValidationException>();
         }
     }
 
@@ -510,6 +574,163 @@ public class ProofExpiryTests
             slow.KeyLookups.Where(method => method.StartsWith(signer, StringComparison.Ordinal)).Should().HaveCount(2,
                 "the date had not passed when the checks started");
         }
+    }
+
+    // ─────────────────── when an invocation's own date is read ───────────────────
+
+    /// <summary>The same invocation in both formats, with this <c>expires</c> on its proof.</summary>
+    private async Task<(Invocation Envelope, JsonObject Document)> InvocationsAsync(Capability capability, string holder, string expires)
+    {
+        var envelope = _caps.CreateInvocation(capability, "read");
+        envelope.Proof = await _signing.SignInvocationAsync(envelope, holder);
+        await ProofMemberSigner.ResignAsync(_did, envelope, holder, "expires", Expires(expires));
+        var document = await _signing.SignCapabilityInvocationAsync(
+            InvocationCapability.FromCapability(capability), "read", capability.InvocationTarget, holder);
+        await ProofMemberSigner.ResignAsync(_did, document, holder, "expires", Expires(expires));
+        return (envelope, document);
+    }
+
+    /// <summary>Resolves honestly, records every lookup, and waits before the chosen ones.</summary>
+    private sealed class SlowResolver(InMemoryDidProvider inner, Func<string, Task>? wait = null)
+        : IDidResolver, IVerificationRelationshipResolver, IRootCapabilityResolver
+    {
+        public ConcurrentQueue<string> Lookups { get; } = new();
+
+        private async Task LookUpAsync(string lookup)
+        {
+            Lookups.Enqueue(lookup);
+            if (wait is not null)
+                await wait(lookup);
+        }
+
+        public async Task<ResolvedKey> ResolvePublicKeyAsync(string didOrVerificationMethod)
+        {
+            await LookUpAsync($"key {didOrVerificationMethod.Split('#')[0]}");
+            return await inner.ResolvePublicKeyAsync(didOrVerificationMethod);
+        }
+
+        public Task<string> GetVerificationMethodAsync(string did) => inner.GetVerificationMethodAsync(did);
+
+        public async Task<VerificationRelationshipAuthorizationResult> IsAuthorizedForRelationshipAsync(
+            string controllerDid, string verificationMethodDidUrl, VerificationRelationship relationship, CancellationToken ct = default)
+        {
+            await LookUpAsync($"controller {controllerDid}");
+            return await inner.IsAuthorizedForRelationshipAsync(controllerDid, verificationMethodDidUrl, relationship, ct);
+        }
+
+        public async Task<Capability?> ResolveRootAsync(string rootCapabilityId)
+        {
+            await LookUpAsync($"root {rootCapabilityId}");
+            return await inner.ResolveRootAsync(rootCapabilityId);
+        }
+    }
+
+    public enum SlowLookup { Root, DelegatorKey, DelegatorController, InvokerKey, InvokerController }
+
+    // The holder chooses the host of their own DID document, and the delegator of theirs.
+    [Theory(DisplayName = "An invocation whose date passes during a lookup is StaleProof in both formats and keeps its nonce")]
+    [InlineData(SlowLookup.Root)]
+    [InlineData(SlowLookup.DelegatorKey)]
+    [InlineData(SlowLookup.DelegatorController)]
+    [InlineData(SlowLookup.InvokerKey)]
+    [InlineData(SlowLookup.InvokerController)]
+    public async Task InvocationExpiresPassingDuringLookup_KeepsTheNonce(SlowLookup slow)
+    {
+        var (root, link, owner, holder) = await LinkAsync();
+        var lookup = slow switch
+        {
+            SlowLookup.Root => $"root {root.Id}",
+            SlowLookup.DelegatorKey => $"key {owner}",
+            SlowLookup.DelegatorController => $"controller {owner}",
+            SlowLookup.InvokerKey => $"key {holder}",
+            _ => $"controller {holder}",
+        };
+
+        // In date, the same lookup is slow too, but the date does not pass.
+        foreach (var passes in new[] { false, true })
+        {
+            (VerificationOutcome Outcome, bool ReachedInDate, bool NonceUsed)[] results;
+            var margin = TimeSpan.FromSeconds(2);
+            do
+            {
+                var expiresAt = DateTime.UtcNow + (passes ? margin : TimeSpan.FromHours(1));
+                var (envelope, document) = await InvocationsAsync(link, holder, ZcapTimestamps.Format(expiresAt));
+
+                // Both start before the date, because the wait for one would use it up for the other.
+                results = await Task.WhenAll(
+                    VerifyAsync(verifier => verifier.VerifyInvocationDetailedAsync(envelope, link), envelope.Id, expiresAt),
+                    VerifyAsync(verifier => verifier.VerifyCapabilityInvocationDetailedAsync(document, "read", [link.InvocationTarget]),
+                        document["id"]!.GetValue<string>(), expiresAt));
+                margin *= 2;
+            }
+            // On a loaded machine the date can pass before the lookup starts, which would test the early read instead.
+            while (results.Any(result => !result.ReachedInDate) && margin < TimeSpan.FromSeconds(60));
+
+            foreach (var (outcome, reachedInDate, nonceUsed) in results)
+            {
+                reachedInDate.Should().BeTrue("the date had not passed when the slow lookup started");
+                outcome.Should().Be(passes ? VerificationOutcome.StaleProof : VerificationOutcome.Valid);
+                nonceUsed.Should().Be(!passes);
+            }
+
+            async Task<(VerificationOutcome Outcome, bool ReachedInDate, bool NonceUsed)> VerifyAsync(
+                Func<VerificationService, Task<VerificationResult>> verify, string nonce, DateTime expiresAt)
+            {
+                var reachedInDate = false;
+                var resolver = new SlowResolver(_did, async asked =>
+                {
+                    var left = expiresAt - DateTime.UtcNow;
+                    if (asked != lookup || left <= TimeSpan.Zero)
+                        return;
+                    reachedInDate = true;
+                    await Task.Delay(passes ? left + TimeSpan.FromMilliseconds(50) : TimeSpan.FromMilliseconds(100));
+                });
+                var nonces = new InMemoryNonceStore();
+                var result = await verify(new VerificationService(resolver, new RevocationService(new InMemoryRevocationStore()),
+                    nonces, relationshipResolver: resolver, rootResolver: resolver));
+                return (result.Outcome, reachedInDate, await nonces.TryMarkAsUsedAsync(nonce));
+            }
+        }
+    }
+
+    [Theory(DisplayName = "An invocation that has already expired costs no lookup in either format and keeps its nonce")]
+    [InlineData("3600", VerificationOutcome.Valid)]
+    [InlineData("-5", VerificationOutcome.StaleProof)]
+    [InlineData(Garbage, VerificationOutcome.StaleProof)]
+    public async Task ExpiredInvocation_CostsNoLookup(string expires, VerificationOutcome expected)
+    {
+        var (_, link, _, holder) = await LinkAsync();
+        var (envelope, document) = await InvocationsAsync(link, holder, expires);
+        var valid = expected == VerificationOutcome.Valid;
+
+        foreach (var isEnvelope in new[] { true, false })
+        {
+            var resolver = new SlowResolver(_did);
+            var nonces = new InMemoryNonceStore();
+            var verifier = new VerificationService(resolver, new RevocationService(new InMemoryRevocationStore()),
+                nonces, relationshipResolver: resolver, rootResolver: resolver);
+
+            var result = isEnvelope
+                ? await verifier.VerifyInvocationDetailedAsync(envelope, link)
+                : await verifier.VerifyCapabilityInvocationDetailedAsync(document, "read", [link.InvocationTarget]);
+
+            result.Outcome.Should().Be(expected);
+            resolver.Lookups.Any().Should().Be(valid);
+            (await nonces.TryMarkAsUsedAsync(isEnvelope ? envelope.Id : document["id"]!.GetValue<string>())).Should().Be(valid);
+        }
+    }
+
+    [Fact(DisplayName = "An expired proof with another purpose is reported as malformed in both formats")]
+    public async Task ExpiredProofWithAnotherPurpose_IsMalformed()
+    {
+        var (_, link, _, holder) = await LinkAsync();
+        var (envelope, document) = await InvocationsAsync(link, holder, "-5");
+        envelope.Proof!.ProofPurpose = Proof.CapabilityDelegationPurpose;
+        document["proof"]!["proofPurpose"] = Proof.CapabilityDelegationPurpose;
+
+        (await Verifier().VerifyInvocationDetailedAsync(envelope, link)).Outcome.Should().Be(VerificationOutcome.MalformedCapability);
+        (await Verifier().VerifyCapabilityInvocationDetailedAsync(document, "read", [link.InvocationTarget]))
+            .Outcome.Should().Be(VerificationOutcome.MalformedCapability);
     }
 
     // ─────────────────── failing key lookups (#179) ───────────────────

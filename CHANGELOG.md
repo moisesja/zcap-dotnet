@@ -88,9 +88,15 @@ null member.
   from another stack or a custom signer:
   - A delegation proof returns `Expired` when the date has passed and `InvalidProofTime` when it is not a
     timestamp, at the leaf and for every ancestor.
-  - An invocation proof returns `StaleProof` for both, and a signed revocation request is refused.
-  - In a proof set only that proof fails; another valid one still authorizes. When verifying, a proof past its own
-    `expires` does not count toward the limit of 16 chains, so it cannot hide a renewed one.
+  - An invocation proof returns `StaleProof` for both, and a signed revocation request is refused. Both
+    invocation formats read the invocation's date before the first lookup and again just before the nonce store
+    is asked, so an invocation that has expired by then does not use up its nonce.
+  - A value that is not a JSON string is `MalformedCapability` for the whole capability, also in the proof of an
+    embedded ancestor. As with a null member below, such a copy cannot be revoked or delegated from; use one
+    without that proof.
+  - In a proof set only that proof fails; another valid one still authorizes. When verifying, a proof that has
+    expired when the chain search reaches it does not count toward the limit of 16 chains, so it cannot hide a
+    renewed one. Proofs that expire while the search is running can still count; a retry can then succeed.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
