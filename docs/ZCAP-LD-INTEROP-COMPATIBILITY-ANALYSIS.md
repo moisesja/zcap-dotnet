@@ -2,7 +2,7 @@
 
 Version 5 targets the documented native-attenuation profile in
 [the requirements guide](ZCAP-LD-SPECIFICATION-REQUIREMENTS.md). Interoperability is
-measured against the pinned `@digitalbazaar/zcap` 9.0.1, `jsonld-signatures` 11.6.0
+measured against the pinned `@digitalbazaar/zcap` 9.0.3, `jsonld-signatures` 11.6.0
 and `Ed25519Signature2020` 5.4.0 in `interop/js/package.json`.
 
 ## Tested compatibility

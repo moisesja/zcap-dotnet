@@ -3,7 +3,7 @@
 Run `bash interop/run-interop.sh` with .NET 10, Node.js, npm and jq installed.
 The harness builds its CLI, installs pinned JavaScript dependencies when absent,
 generates fresh signed documents, and verifies both directions with the real
-`@digitalbazaar/zcap` 9.0.1 and `jsonld-signatures` 11.6.0.
+`@digitalbazaar/zcap` 9.0.3 and `jsonld-signatures` 11.6.0.
 
 ## Baseline (12 assertions)
 

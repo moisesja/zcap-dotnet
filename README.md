@@ -55,9 +55,7 @@ from you (#154). Two things to know:
   generated context is internal: to embed a `Capability` in your own source-generated DTO, keep
   the member a `JsonElement` and convert with `ZcapJsonOptions.Default.GetTypeInfo(typeof(Capability))`.
 
-DataProofsDotnet 2.0.0 and NetCid 1.6.0 are the minimum AOT-clean dependency versions; zcap calls
-only NetCid's reflection-free `JsonElement` overload
-([moisesja/net-cid#65](https://github.com/moisesja/net-cid/issues/65)). `examples/ZcapLd.AotSample`
+The packages depend on DataProofsDotnet 3.0.0 and NetCid 1.7.0, both AOT-clean. `examples/ZcapLd.AotSample`
 runs the full round trip, including a custom caveat and the revocation endpoint in a
 `CreateSlimBuilder` host, as a native binary; `examples/ZcapLd.AotFileBasedApp/app.cs` is the
 file-based app. `ci-aot` publishes both on Linux and fails on any IL warning from ZcapLd,
@@ -70,10 +68,20 @@ dotnet run examples/ZcapLd.AotFileBasedApp/app.cs
 
 With `TrimmerSingleWarn=false` the publish lists five IL2026/IL3050 pairs from Newtonsoft.Json
 (dotNetRdf.Core's `dynamic` support, which the RDFC path never reaches;
-[moisesja/dataproofs-dotnet#27](https://github.com/moisesja/dataproofs-dotnet/issues/27)); they can
+[OpaqAI/dataproofs-dotnet#27](https://github.com/OpaqAI/dataproofs-dotnet/issues/27)); they can
 be ignored. The ILCompiler package the 10.0.100 SDK resolves for `PublishAot` carries advisory
 GHSA-p3jp-9v83-76w9 (NU1903): use a newer 10.0.x SDK, or a `NuGetAuditSuppress` scoped to that
 advisory as in the sample's csproj.
+
+### Run on a patched .NET runtime
+
+Use 10.0.16 or later on .NET 10, and 11.0.1 or later on .NET 11.
+
+[CVE-2026-128145](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) (high, denial of service) lets
+crafted JSON consume excessive CPU in the `System.Text.Json` of the .NET 10.0.0 to 10.0.15 and 11.0.0
+runtimes. zcap parses capabilities and revocation requests from untrusted callers with that library, and
+NuGet audit does not check the runtime. Update the host, and republish self-contained and native AOT
+applications with an SDK that carries the fixed runtime, such as 10.0.405 or 11.0.101.
 
 ## Quick Start
 
@@ -201,6 +209,14 @@ embedded parent).
 > upgrade verifiers before issuers: a 5.x verifier and a 6.0 verifier disagree on them. Single-proof
 > chains, co-signed parents themselves and golden vectors are unchanged. Envelope invocations and
 > signed revocations signed by 5.x also do not verify under 6.0 (see the CHANGELOG).
+>
+> **Breaking change (7.0.0):** the packages now require NetCrypto 2.0.0, DataProofsDotnet 3.0.0 and NetDid
+> 5.0.0, so an application that uses those directly inherits their breaking changes. The bundled
+> `DidKeyResolver` accepts a did:key only in its base58btc (`z…`) form; a controller stored in another
+> multibase must be rewritten, and the capabilities issued by or to it re-delegated. Check the stored
+> `controller` values: a chain whose last controller uses another form still verifies, and only its
+> invocations fail (see the CHANGELOG). zcap's own API and proof bytes are unchanged, and other 6.x
+> capabilities still verify.
 
 ## Revocation Extensibility
 
@@ -415,7 +431,7 @@ dotnet run examples/ZcapLd.AotFileBasedApp/app.cs              # .NET 10 file-ba
 - `InMemoryDidProvider` (in examples and tests) stores private keys in plaintext memory and is NOT for production use.
 - Canonicalization is RDFC-1.0 (W3C RDF Dataset Canonicalization) only — the format that interoperates with `@digitalbazaar/zcap`. JCS support was removed in 4.0.0; there is no canonicalization option. Known W3C JSON-LD contexts are embedded for offline operation. The legacy suites are constructed to verify the RDFC-1.0 variant only (`LegacyVariantVerification.ConstructedVariantOnly`, DataProofs 2.0.0), so a proof made with DataProofs' JCS variant of the same suite type does not verify (#159).
 - P-256 resolvers must return the compressed 33-byte SEC1 point (an uncompressed key never verifies), and P-256 `proofValue`s are not low-s normalized: a valid `(r, s)` has a second valid form `(r, n−s)`. Nothing in zcap keys on proof bytes (replay uses the invocation id, revocation the delegator and capability id), so the second form is neither a replay nor a bypass.
-- Cryptography is provided by [NetCrypto](https://www.nuget.org/packages/NetCrypto) (Ed25519 / P-256 sign + verify), reached via [NetDid](https://www.nuget.org/packages/NetDid.Core) 4.0.0 for W3C-compliant did:key resolution; multibase via [NetCid](https://www.nuget.org/packages/NetCid); RDFC-1.0 via [DataProofsDotnet.Rdfc](https://www.nuget.org/packages/DataProofsDotnet.Rdfc).
+- Cryptography is provided by [NetCrypto](https://www.nuget.org/packages/NetCrypto) (Ed25519 / P-256 sign + verify), reached via [NetDid](https://www.nuget.org/packages/NetDid.Core) 5.0.0 for W3C-compliant did:key resolution (a key has one did:key string, the base58btc `z…` form; other multibase spellings are refused); multibase via [NetCid](https://www.nuget.org/packages/NetCid); RDFC-1.0 via [DataProofsDotnet.Rdfc](https://www.nuget.org/packages/DataProofsDotnet.Rdfc).
 - Ed25519 and P-256 are the supported signature suites; cryptography is delegated to NetCrypto (via DataProofs), not extended through a zcap API. A P-256 capability carries zcap-dotnet's own suite context, `urn:zcap-dotnet:ecdsa-secp256r1-2019-context:v1` (the `ed25519-2020/v1` shape with the P-256 names, embedded and never fetched), because no suite context is published for `EcdsaSecp256r1Signature2019`: the `…/suites/ecdsa-2019/v1` URL of the 2022 CG draft does not resolve (#159).
 
 ### Cross-stack interop caveats (`@digitalbazaar/zcap`)

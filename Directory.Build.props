@@ -1,11 +1,17 @@
 <Project>
   <PropertyGroup>
-    <!-- Shared version for both packages. 6.0.1 adds native AOT, trimming and file-based app
+    <!-- Shared version for both packages. 7.0.0 is a major because of its dependencies (#174): consumers
+         inherit NetCrypto 2.0.0, which removes public types, and a did:key in a multibase other than
+         base58btc is no longer resolved. zcap's own API and every wire form are unchanged from 6.0.1.
+         6.0.1 added native AOT, trimming and file-based app
          support through source-generated JSON (#154); every wire form, revocation key and caveat
          context is byte-identical to 6.0.0. 6.0.0 was the major: #157 restored custom caveats as a
          signed, opt-in extension profile and signed envelope invocation/revocation `created` under
          the suite context; capability proof bytes are unchanged (RDFC-1.0), except for a child of
          a co-signed parent (DataProofs 2.0.0, #159). -->
-    <ZcapLdVersion>6.0.1</ZcapLdVersion>
+    <ZcapLdVersion>7.0.0</ZcapLdVersion>
+    <!-- FluentAssertions 8.12+ copies an AI-agent SKILL.md into .agents/skills/ at the repository root on
+         every local build. Agent instructions here are written by hand (AGENTS.md), so opt out. -->
+    <FluentAssertionsSkill>false</FluentAssertionsSkill>
   </PropertyGroup>
 </Project>

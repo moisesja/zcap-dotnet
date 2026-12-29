@@ -166,8 +166,8 @@ JIT through the reflection resolver and throws a `NotSupportedException` naming 
 where reflection is disabled.
 
 `Jcs` is the only call site of `NetCid.JcsCanonicalizer`, and it uses the `JsonElement` overload
-only: NetCid's `JsonNode` overloads reach the element walker through the reflection-based
-`JsonSerializer.SerializeToDocument` (moisesja/net-cid#65). A node is converted with
+only: before 1.7.0, NetCid's `JsonNode` overloads reached the element walker through the reflection-based
+`JsonSerializer.SerializeToDocument` (OpaqAI/net-cid#65). A node is converted with
 `JsonNode.WriteTo` and `JsonDocument.Parse`, which yields the same element, so
 `RevocationScope.KeyFor`, caveat grant keys and generated caveat context documents are byte-identical
 to 6.0.0 (`JcsTests` pin them). The DataProofs proof model is read through DataProofs' own

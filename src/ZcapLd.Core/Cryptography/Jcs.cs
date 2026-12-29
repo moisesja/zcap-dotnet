@@ -6,8 +6,8 @@ using NetCid;
 namespace ZcapLd.Core.Cryptography;
 
 /// <summary>
-/// RFC 8785 canonicalization through NetCid's <see cref="JsonElement"/> overload, the one path that is
-/// reflection-free (#154). NetCid's <see cref="JsonNode"/> overloads reach the element walker through
+/// RFC 8785 canonicalization through NetCid's <see cref="JsonElement"/> overload, which is reflection-free
+/// (#154). Before 1.7.0, NetCid's <see cref="JsonNode"/> overloads reached the element walker through
 /// <c>JsonSerializer.SerializeToDocument(node)</c>, which is the reflection-based serializer and throws
 /// under native AOT, trimming and .NET 10 file-based apps. Converting here with
 /// <see cref="JsonNode.WriteTo"/> and <see cref="JsonDocument.Parse(ReadOnlyMemory{byte}, JsonDocumentOptions)"/>
@@ -87,7 +87,7 @@ internal static class Jcs
         }
     }
 
-    // Mirrors NetCid.JcsCanonicalizer.ValidateNode, including how it maps the exceptions the JsonNode
+    // Mirrors NetCid 1.6.0's JcsCanonicalizer.ValidateNode, including how it maps the exceptions the JsonNode
     // accessors throw.
     private static void Validate(JsonNode node)
     {
