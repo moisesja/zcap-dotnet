@@ -59,7 +59,7 @@ refuses the whole capability.
   invocations, the chain, the standalone proof check, revocation, P-256 and a verifier with a caveat registry.
 - **Guards.** With R1, R2, R3, the array path, the raw-ancestor path, the depth path or the caveat exemption removed in
   turn, at least one test failed each time.
-- **Checks.** Solution build without warnings; 973 core and 89 adapter tests; examples (18 checks); revocation demo
+- **Checks.** Solution build without warnings; 1027 core and 89 adapter tests; examples (18 checks); revocation demo
   walkthrough; file-based app (12 checks); interop harness after a clean `npm ci` (12 checks and 118 profile checks) and
   its test project; native AOT publish and run on osx-arm64 (18 checks).
 - **Red-team pass.** One fresh agent found no authorization bypass in the change. Changes made after it:
@@ -69,3 +69,8 @@ refuses the whole capability.
     instead, and tested.
   - The rules also cover trusted roots, and a root from a resolver then gives `CouldNotVerify`. Documented and tested.
   - The signing check threw an undocumented exception type for a string that is not valid UTF-16. Fixed and tested.
+- **Review of PR #191.** The typed path exempts a revocation proof's `revocationMetadata` from the member-name rules; the
+  wire-JSON path did not, and R2 extended that older difference to three ordinary names. Both paths now share one check
+  for a proof's extension members. `ProofMemberParityTests` compares them, and shows that metadata added to a delegation
+  proof is still refused on every path. A second red-team pass found no wrong acceptance, but the exemption had taken
+  metadata out of the inspection limits on the wire path. Its values now count in both forms.

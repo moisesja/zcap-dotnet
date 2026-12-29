@@ -101,8 +101,13 @@ refuses an input RDFC would otherwise drop from the signature. In every profile,
 keywords other than `@context` are refused: `"@nest": {"allowedAction": …}`, an `@included` node
 with the capability's id, or a full-IRI key signs the same triples as the term itself, so a holder
 could otherwise hide a signed `allowedAction` or `expires` from the model. Under a registry, caveat
-type names outside caveat entries are refused too. A revocation's `revocationMetadata` is a JSON
-literal, so its member names are not checked.
+type names outside caveat entries are refused too. A revocation proof's `revocationMetadata` is a JSON
+literal: it must be an object, its values count towards the inspection limits, and none of these rules
+look at its member names. One check applies the vocabulary rules to a proof's extension members in both
+forms, typed and wire JSON. The JSON types of members that DataProofs models, such as `domain`, are
+checked once an embedded ancestor has been parsed. The exemption admits nothing into a delegation
+proof. A capability may not carry the context that defines the term, so DataProofs refuses the proof
+(`ProofMemberParityTests`).
 Contexts on capabilities/proofs must be zcap/v1, a supported proof suite or a registered caveat
 context; inline aliases and unrelated vocabularies are refused. A proof may not carry `@context`
 at all, typed or as wire JSON: it is canonicalized under the document's, so its own is never signed.

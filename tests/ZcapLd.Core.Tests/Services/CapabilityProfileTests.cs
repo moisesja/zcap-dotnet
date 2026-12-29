@@ -362,6 +362,10 @@ public class CapabilityProfileTests
     [InlineData("caveat")]
     [InlineData("@context")]
     [InlineData("jira:id")]
+    [InlineData("allowedAction")]
+    [InlineData("invocationTarget")]
+    [InlineData("parentCapability")]
+    [InlineData("id")]
     public async Task RevocationMetadataKeys_AreLiteralData(string key)
     {
         // revocationMetadata is a JSON literal under the revocation context: its member names are

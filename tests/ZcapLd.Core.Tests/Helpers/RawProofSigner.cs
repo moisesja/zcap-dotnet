@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ZcapLd.Core.Cryptography;
@@ -55,15 +56,20 @@ internal static class RawProofSigner
         return proof;
     }
 
-    /// <summary>Signs a Data Integrity invocation: the proof alone carries the capability, action and target.</summary>
+    /// <summary>
+    /// Signs a Data Integrity invocation: the proof alone carries the capability, action and target.
+    /// <paramref name="extraContext"/> is one more context the invoker puts on the application document.
+    /// </summary>
     public static async Task<JsonObject> SignDataIntegrityInvocationAsync(
-        InMemoryDidProvider keys, Capability capability, string action, string signerDid)
+        InMemoryDidProvider keys, Capability capability, string action, string signerDid, string? extraContext = null)
     {
-        var key = await keys.ResolvePublicKeyAsync(signerDid);
-        var suite = ZcapSuiteCatalog.GetByKeyType(key.KeyType)!;
+        var suite = ZcapSuiteCatalog.GetByKeyType((await keys.ResolvePublicKeyAsync(signerDid)).KeyType)!;
+        var context = new JsonArray(ZcapSuiteCatalog.ZcapContextUrl, suite.ContextUrl);
+        if (extraContext is not null)
+            context.Add(extraContext);
         var document = new JsonObject
         {
-            ["@context"] = new JsonArray(ZcapSuiteCatalog.ZcapContextUrl, suite.ContextUrl),
+            ["@context"] = context,
             ["id"] = $"urn:uuid:{Guid.NewGuid()}",
             ["type"] = "https://w3id.org/zcap#CapabilityInvocationRequest",
         };
@@ -78,8 +84,16 @@ internal static class RawProofSigner
             InvocationTarget = capability.InvocationTarget,
             ProofValue = string.Empty,
         };
-        proof.ProofValue = await new LegacyProofCrypto().CreateProofValueAsync(document, proof, new DidSignerAdapter(
-            keys, signerDid, ResolvedKeyTypeMap.ToNetCryptoKeyType(key.KeyType), suite.ProofType, key.PublicKeyBytes));
+        // The payload builder covers the typed documents only, so hash this one as W3C Data Integrity does.
+        var options = JsonSerializer.SerializeToNode(proof, ZcapJsonOptions.Default)!.AsObject();
+        options.Remove("proofValue");
+        options["@context"] = context.DeepClone();
+        byte[] payload =
+        [
+            .. SHA256.HashData(LenientRdfcCanonicalizer.Instance.Canonicalize(options)),
+            .. SHA256.HashData(LenientRdfcCanonicalizer.Instance.Canonicalize(document)),
+        ];
+        proof.ProofValue = MultibaseCodec.Encode((await keys.SignAsync(signerDid, payload)).Signature);
         document["proof"] = JsonSerializer.SerializeToNode(proof, ZcapJsonOptions.Default);
         return document;
     }

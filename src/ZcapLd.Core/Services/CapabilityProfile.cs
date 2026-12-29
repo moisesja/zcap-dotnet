@@ -116,11 +116,12 @@ internal static class CapabilityProfile
                     return Fail(Malformed(binding));
                 if (!CheckContext(cap.Context) ||
                     cap.AdditionalProperties?.ContainsKey("@context") == true ||
-                    !CheckCapabilityProperties(cap.AdditionalProperties, cap.Context, depth, cap.Id)) return false;
+                    !CheckCapabilityProperties(cap.AdditionalProperties, cap.Context, depth, cap.Id ?? string.Empty)) return false;
                 return cap.Proof == null || cap.Proof.Values.All(proof =>
                     (string.IsNullOrEmpty(proof.VerificationMethod) || CanonicalIri.IsBindable(proof.VerificationMethod) ||
                      Fail(Malformed($"verificationMethod {CanonicalIri.BindableMessage}."))) &&
-                    CheckProperties(proof.AdditionalProperties, depth + 1) &&
+                    (proof.AdditionalProperties == null ||
+                     proof.AdditionalProperties.All(member => CheckProofMember(member.Key, member.Value, depth + 1))) &&
                     (proof.CapabilityChain == null || proof.CapabilityChain.All(entry => Check(entry, depth + 1, capabilityLevel: true))) &&
                     Check(proof.Capability?.EmbeddedCapability, depth + 1, capabilityLevel: true) &&
                     // Last, once the scan has bounded the proof: DataProofs must be able to model it.
@@ -135,7 +136,7 @@ internal static class CapabilityProfile
                 return true;
 
             if (capabilityLevel)
-                ownId = json.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+                ownId = json.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? id.GetString() : string.Empty;
 
             JsonElement? caveat = null;
             JsonElement? context = null;
@@ -160,9 +161,9 @@ internal static class CapabilityProfile
             return caveat is not { } caveatValue || CheckCaveat(caveatValue, context);
         }
 
-        // A proof reached as JSON: an embedded ancestor's proof or proof array on the wire. The same rules
-        // as a typed Proof (#159 review): no @context of its own (it is never signed), capabilityChain
-        // entries and an embedded capability are capability-level, every other member is ordinary.
+        // A proof reached as JSON: an embedded ancestor's proof or proof array on the wire. As in a typed Proof
+        // (#159 review), capabilityChain entries and an embedded capability are capability-level. Every other
+        // member goes through CheckProofMember, which both forms share.
         bool CheckRawProofs(JsonElement value, int depth)
         {
             if (--remaining < 0 || depth > MaxInspectionDepth)
@@ -174,8 +175,6 @@ internal static class CapabilityProfile
 
             foreach (var member in value.EnumerateObject())
             {
-                if (member.Name == "@context")
-                    return Fail(Malformed(ProofContextMessage));
                 if (member.Name == "capabilityChain" && member.Value.ValueKind == JsonValueKind.Array)
                 {
                     if (!member.Value.EnumerateArray().All(entry => Check(entry, depth + 1, capabilityLevel: true)))
@@ -185,13 +184,39 @@ internal static class CapabilityProfile
                 {
                     if (!Check(member.Value, depth + 1, capabilityLevel: true)) return false;
                 }
-                else if (!CheckProperty(member.Name, member.Value, depth))
+                else if (!CheckProofMember(member.Name, member.Value, depth))
                 {
                     return false;
                 }
             }
 
             return true;
+        }
+
+        // One proof member, for a typed proof's extensions and for a proof on the wire, so that these rules cannot
+        // differ between the two forms (#175 review). A proof carries no @context of its own: it is canonicalized
+        // under the document's, so one on the wire is unsigned under RDFC (DataProofs replaces it) and unread, and is
+        // refused (#159 review). A revocation's metadata is a JSON literal under the revocation context: its member
+        // names are data, not JSON-LD keys, but its values count towards the inspection limits. A capability may not
+        // use that context, so in a delegation proof the member is an undefined term and DataProofs refuses the proof.
+        bool CheckProofMember(string name, JsonElement value, int depth) => name switch
+        {
+            "@context" => Fail(Malformed(ProofContextMessage)),
+            Proof.RevocationMetadataField => value.ValueKind == JsonValueKind.Object && CheckLiteral(value, depth + 1),
+            _ => CheckProperty(name, value, depth),
+        };
+
+        // A JSON literal: only the inspection limits apply.
+        bool CheckLiteral(JsonElement value, int depth)
+        {
+            if (--remaining < 0 || depth > MaxInspectionDepth)
+                return Fail(Malformed(InspectionLimitMessage));
+            return value.ValueKind switch
+            {
+                JsonValueKind.Object => value.EnumerateObject().All(member => CheckLiteral(member.Value, depth + 1)),
+                JsonValueKind.Array => value.EnumerateArray().All(entry => CheckLiteral(entry, depth + 1)),
+                _ => true,
+            };
         }
 
         bool CheckCapabilityProperties(Dictionary<string, JsonElement>? properties, object? context, int depth, string ownId)
@@ -210,18 +235,6 @@ internal static class CapabilityProfile
             }
             return true;
         }
-
-        // Proof extensions. A proof carries no @context of its own: it is canonicalized under the
-        // document's, so one on the wire is unsigned under RDFC (DataProofs replaces it) and unread, and
-        // is refused (#159 review). A revocation's metadata is a JSON literal under the revocation
-        // context: its member names are data, not JSON-LD keys.
-        bool CheckProperties(Dictionary<string, JsonElement>? properties, int depth)
-            => properties == null || properties.All(property =>
-                property.Key == "@context"
-                    ? Fail(Malformed(ProofContextMessage))
-                    : property.Key == Proof.RevocationMetadataField
-                        ? property.Value.ValueKind == JsonValueKind.Object
-                        : CheckProperty(property.Key, property.Value, depth));
 
         bool CheckProperty(string name, JsonElement value, int depth, string? ownId = null)
         {
