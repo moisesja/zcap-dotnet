@@ -354,6 +354,43 @@ public class ProofExpiryTests
         }
     }
 
+    [Theory(DisplayName = "A lapsed copy of a parent does not hide why the other chain was refused")]
+    [InlineData(VerificationOutcome.Revoked, true)]
+    [InlineData(VerificationOutcome.Revoked, false)]
+    [InlineData(VerificationOutcome.CouldNotVerify, true)]
+    [InlineData(VerificationOutcome.CouldNotVerify, false)]
+    [InlineData(VerificationOutcome.InvalidSignature, true)]
+    [InlineData(VerificationOutcome.InvalidSignature, false)]
+    public async Task LapsedCopyOfAParent_DoesNotHideTheOtherChainsFailure(VerificationOutcome other, bool lapsedFirst)
+    {
+        var (root, parent, owner, middle) = await LinkAsync();
+        var holder = _did.GenerateDidKey();
+        var stale = await WithProofsAsync(parent, (owner, [root.Id], "-60"));
+        var fresh = await WithProofsAsync(parent, (owner, [root.Id], "3600"));
+        var keys = new FaultingKeyResolver<InMemoryDidProvider>(_did);
+        var revocations = new RevocationService(new InMemoryRevocationStore());
+        if (other == VerificationOutcome.InvalidSignature)
+            fresh.Proof!.Primary.Created = ZcapTimestamps.Format(DateTime.UtcNow.AddMinutes(-1));
+        else if (other == VerificationOutcome.CouldNotVerify)
+            keys.Fail(owner, new HttpRequestException("down"));
+        else
+            await revocations.RevokeAsync(new RevocationRequest
+            {
+                CapabilityId = parent.Id, Scope = RevocationScope.Delegated(owner), RevokedBy = owner,
+            });
+        var copies = lapsedFirst ? new[] { stale, fresh } : new[] { fresh, stale };
+        var leaf = await WithProofsAsync(
+            await _caps.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(1)),
+            copies.Select(copy => (middle, new object[] { root.Id, copy }, (string?)null)).ToArray());
+
+        var outcomes = await OutcomesAsync(Verifier(keys, revocations), Wire(leaf), holder);
+
+        outcomes[0].Should().Be(other, "of the chain");
+        outcomes[2].Should().Be(other, "of the invocation");
+        if (other != VerificationOutcome.InvalidSignature) // the standalone check reports the last failure
+            outcomes[1].Should().Be(other, "of the proof");
+    }
+
     // System.Text.Json accepts these bytes when it parses, and throws when the string is read.
     [Theory(DisplayName = "A junk proof whose expires is not valid UTF-8 does not veto a valid one")]
     [InlineData(true)]
