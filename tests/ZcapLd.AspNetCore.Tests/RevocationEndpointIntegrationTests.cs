@@ -125,6 +125,45 @@ public sealed class RevocationEndpointIntegrationTests
     }
 
     [Fact]
+    public async Task Post_CoSignerThatCannotBeChecked_Returns403_AndTheRetryAndARepeatReturn200()
+    {
+        var keys = new FaultingKeyResolver<DidKeyResolver>(new DidKeyResolver());
+        var client = new Client();
+        var (alice, bob) = (client.Did.GenerateDidKey(), client.Did.GenerateDidKey());
+        var root = await client.Capabilities.CreateRootCapabilityAsync(
+            new[] { alice, bob }, $"https://example.com/co-signed/{Guid.NewGuid()}");
+        _factory.RootResolver.Register(root);
+        await using var host = _factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IDidResolver>();
+            services.AddSingleton<IDidResolver>(keys);
+        }));
+        var http = host.CreateClient();
+        var grant = await client.Capabilities.DelegateCapabilityAsync(
+            root, client.Did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var bobProof = await client.Signing.SignCapabilityAsync(
+            grant, bob, Proof.CapabilityDelegationPurpose, new object[] { root.Id });
+        grant.Proof = ProofSet.FromValues([grant.Proof!.Primary, bobProof]);
+        var request = await client.Signing.SignRevocationAsync(grant.Id, alice, grant.InvocationTarget);
+        keys.Fail(bob, new HttpRequestException("host unreachable"));
+
+        // The status is all a client sees: 403 although Alice's scope is recorded, so it knows to go on (#195).
+        (await PostRevocationAsync(http, grant.Id, grant, request)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await RevokedAsync(alice), await RevokedAsync(bob)).Should().Be((true, false));
+
+        keys.Failures.Clear();
+        (await PostRevocationAsync(http, grant.Id, grant, request)).StatusCode.Should().Be(HttpStatusCode.OK, "the same request completes");
+        (await RevokedAsync(alice), await RevokedAsync(bob)).Should().Be((true, true));
+
+        var again = await client.Signing.SignRevocationAsync(grant.Id, bob, grant.InvocationTarget);
+        (await PostRevocationAsync(http, grant.Id, grant, again)).StatusCode.Should().Be(HttpStatusCode.OK, "it is revoked");
+        (await PostRevocationAsync(http, grant.Id, grant, again)).StatusCode.Should().Be(HttpStatusCode.Forbidden, "a replay");
+
+        Task<bool> RevokedAsync(string delegator) => host.Services.GetRequiredService<IRevocationService>()
+            .IsRevokedAsync(grant.Id, RevocationScope.Delegated(delegator));
+    }
+
+    [Fact]
     public async Task Post_UnauthorizedSigner_Returns403AndDoesNotRevoke()
     {
         var http = _factory.CreateClient();

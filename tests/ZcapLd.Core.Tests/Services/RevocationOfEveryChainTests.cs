@@ -236,7 +236,7 @@ public class RevocationOfEveryChainTests
         (await RevokeAsync(verifier, leaf.With(leaf.Proofs), leaf.Owner)).Should().BeFalse("the last chain was not reached");
         await AssertEveryPathAsync(verifier, leaf.With(leaf.Proofs[^1]), leaf.Holder, valid: true);
 
-        (await RevokeAsync(verifier, leaf.With(leaf.Proofs[..^1]), leaf.Owner)).Should().BeFalse("those chains are already revoked");
+        (await RevokeAsync(verifier, leaf.With(leaf.Proofs[..^1]), leaf.Owner)).Should().BeTrue("those chains are already revoked");
         (await RevokeAsync(verifier, leaf.With(leaf.Proofs[^1]), leaf.Owner)).Should().BeTrue();
         await AssertEveryPathAsync(verifier, leaf.With(leaf.Proofs), leaf.Holder, valid: false);
     }

@@ -1,0 +1,752 @@
+using System.Text.Json;
+using FluentAssertions;
+using Microsoft.Extensions.Logging;
+using NetDid.Core.Model;
+using NetDid.Core.Resolution;
+using Xunit;
+using ZcapLd.Core.Cryptography;
+using ZcapLd.Core.Exceptions;
+using ZcapLd.Core.Models;
+using ZcapLd.Core.Services;
+using ZcapLd.Core.Tests.Helpers;
+
+namespace ZcapLd.Core.Tests.Services;
+
+/// <summary>
+/// A signed revocation of a capability with several delegation proofs, when one of them cannot be checked, is
+/// junk, or is already revoked (#195). <c>true</c> means that no copy the holder can make from the presented
+/// proofs verifies any more. A proof that nobody could ever verify does not hold it back.
+/// </summary>
+public class UncheckedCoSignerRevocationTests
+{
+    private const int Limit = VerificationService.MaxChainCandidates;
+
+    private readonly InMemoryDidProvider _dids = new();
+    private readonly SigningService _signing;
+    private readonly CapabilityService _caps;
+    private readonly CapturingLogger<VerificationService> _log = new();
+    private readonly InvokerKeyOutcomeTests.CountingNonceStore _nonces = new();
+    private readonly RevocationService _revocations = new(new InMemoryRevocationStore());
+    private readonly FaultingKeyResolver<InMemoryDidProvider> _keys;
+    private readonly Controllers _controllers;
+    private readonly Roots _roots = new();
+    private readonly VerificationService _verifier;
+    private int _targets;
+
+    public UncheckedCoSignerRevocationTests()
+    {
+        _signing = new SigningService(_dids, _dids);
+        _caps = new CapabilityService(_signing);
+        _keys = new(_dids);
+        _controllers = new(_dids);
+        _verifier = new VerificationService(
+            _keys, _revocations, _nonces, nonceWindow: null, logger: _log, relationshipResolver: _controllers,
+            rootResolver: _roots, policy: new VerificationPolicy { AllowTargetAttenuation = true });
+    }
+
+    /// <summary>Controller documents, of which some cannot be fetched.</summary>
+    private sealed class Controllers(IVerificationRelationshipResolver inner) : IVerificationRelationshipResolver
+    {
+        public Dictionary<string, Func<VerificationRelationshipAuthorizationResult>> Down { get; } = [];
+        public List<string> Asked { get; } = [];
+
+        public async Task<VerificationRelationshipAuthorizationResult> IsAuthorizedForRelationshipAsync(
+            string controllerDid, string verificationMethodDidUrl, VerificationRelationship relationship, CancellationToken ct = default)
+        {
+            Asked.Add(controllerDid);
+            return Down.TryGetValue(controllerDid, out var answer)
+                ? answer()
+                : await inner.IsAuthorizedForRelationshipAsync(controllerDid, verificationMethodDidUrl, relationship, ct);
+        }
+    }
+
+    /// <summary>Root capabilities, of which some cannot be looked up.</summary>
+    private sealed class Roots : IRootCapabilityResolver
+    {
+        private readonly InMemoryRootCapabilityResolver _inner = new();
+        public Dictionary<string, Exception> Down { get; } = [];
+        public Capability Register(Capability root) => _inner.Register(root);
+        public Task<Capability?> ResolveRootAsync(string rootCapabilityId)
+            => Down.TryGetValue(rootCapabilityId, out var fault) ? throw fault : _inner.ResolveRootAsync(rootCapabilityId);
+    }
+
+    private static Capability With(Capability capability, params Proof[] proofs)
+    {
+        var copy = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
+        copy.Proof = ProofSet.FromValues(proofs);
+        return CapabilityJson.Parse(CapabilityJson.Serialize(copy)); // the wire shape, sharing no Proof
+    }
+
+    private async Task<Capability> RootAsync(params string[] controllers) => _roots.Register(
+        await _caps.CreateRootCapabilityAsync(controllers, $"https://unchecked.example/{++_targets}"));
+
+    private sealed record Leaf(Capability Capability, string Alice, string Bob, string Holder, Proof AliceProof, Proof BobProof)
+    {
+        public Capability Both(bool bobFirst = false)
+            => bobFirst ? With(Capability, BobProof, AliceProof) : With(Capability, AliceProof, BobProof);
+        public Capability AliceOnly => With(Capability, AliceProof);
+        public Capability BobOnly => With(Capability, BobProof);
+    }
+
+    /// <summary>A leaf that both controllers of one parent signed: the root, or a delegated capability.</summary>
+    private async Task<Leaf> CoSignedAsync(bool deep = false, params string[] moreControllers)
+    {
+        var (alice, bob, holder) = (_dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey());
+        string[] controllers = [alice, bob, .. moreControllers];
+        Capability parent;
+        object[] chain;
+        if (deep)
+        {
+            var owner = _dids.GenerateDidKey();
+            var root = await RootAsync(owner);
+            parent = await _caps.DelegateCapabilityAsync(
+                root, ControllerSet.FromValues(controllers), new[] { "read" }, DateTime.UtcNow.AddDays(2), owner);
+            chain = [root.Id, parent];
+        }
+        else
+        {
+            parent = await RootAsync(controllers);
+            chain = [parent.Id];
+        }
+
+        var leaf = await _caps.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        return new Leaf(leaf, alice, bob, holder, leaf.Proof!.Primary, await SignAsync(leaf, bob, chain));
+    }
+
+    /// <summary>
+    /// A leaf with one proof for each of two copies of its parent, which the owners of two roots delegated:
+    /// Alice signed under the first and Bob under the second. The owners may revoke either way.
+    /// </summary>
+    private async Task<(Leaf Leaf, string Owner, Capability FirstRoot, Capability SecondRoot, Capability SecondParent)> TwoParentsAsync(
+        string? alice = null, string? bob = null, string? firstOwner = null, string? secondOwner = null)
+    {
+        alice ??= _dids.GenerateDidKey();
+        bob ??= _dids.GenerateDidKey();
+        firstOwner ??= _dids.GenerateDidKey();
+        var owner = _dids.GenerateDidKey();
+        var target = $"https://unchecked.example/{++_targets}";
+        var firstRoot = _roots.Register(await _caps.CreateRootCapabilityAsync(new[] { owner, firstOwner }, target));
+        var secondRoot = _roots.Register(await _caps.CreateRootCapabilityAsync(new[] { owner, secondOwner ?? firstOwner }, target + "/"));
+
+        var parent = await _caps.DelegateCapabilityAsync(firstRoot, alice, new[] { "read" }, DateTime.UtcNow.AddDays(2), firstOwner);
+        parent.InvocationTarget = target + "/";
+        parent.Proof = await SignAsync(parent, firstOwner, [firstRoot.Id]);
+        var secondParent = CapabilityJson.Parse(CapabilityJson.Serialize(parent));
+        secondParent.ParentCapability = secondRoot.Id;
+        secondParent.Controller = bob;
+        secondParent.Proof = await SignAsync(secondParent, secondOwner ?? firstOwner, [secondRoot.Id]);
+
+        var holder = _dids.GenerateDidKey();
+        var leaf = await _caps.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        return (new Leaf(leaf, alice, bob, holder, leaf.Proof!.Primary, await SignAsync(leaf, bob, [secondRoot.Id, secondParent])),
+            owner, firstRoot, secondRoot, secondParent);
+    }
+
+    private Task<Proof> SignAsync(Capability capability, string signer, object[] chain)
+        => _signing.SignCapabilityAsync(capability, signer, Proof.CapabilityDelegationPurpose, chain);
+
+    private Task<Invocation> RequestAsync(Capability capability, string revoker, string? reason = null)
+        => _signing.SignRevocationAsync(capability.Id, revoker, capability.InvocationTarget, reason);
+
+    private async Task<bool> RevokeAsync(Capability capability, string revoker)
+        => await _verifier.RevokeCapabilityAsync(capability, await RequestAsync(capability, revoker));
+
+    private async Task<VerificationOutcome> OutcomeAsync(Capability capability)
+        => (await _verifier.VerifyCapabilityChainDetailedAsync(capability)).Outcome;
+
+    private Task<RevocationRecord?> RecordAsync(Capability capability, string delegator)
+        => _revocations.GetRevocationAsync(capability.Id, RevocationScope.Delegated(delegator));
+
+    private IEnumerable<string> Warnings => _log.Entries.Where(e => e.Level >= LogLevel.Warning).Select(e => e.Message);
+
+    private string[] Omissions => Warnings.Where(message => message.Contains("omits a co-signer")).ToArray();
+
+    private void Break(string did, string fault)
+    {
+        switch (fault)
+        {
+            case "controller not resolvable":
+                _controllers.Down[did] = () => VerificationRelationshipAuthorizationResult.NotResolvable("internalError", "down");
+                break;
+            case "controller throws": _controllers.Down[did] = () => throw new HttpRequestException("down"); break;
+            case "controller times out": _controllers.Down[did] = () => throw new TaskCanceledException("timeout"); break;
+            case "controller parse error": _controllers.Down[did] = () => throw new FormatException("unreadable DID document"); break;
+            default: InvokerKeyOutcomeTests.Break(_keys, did, fault); break;
+        }
+    }
+
+    private void EndOutage()
+    {
+        _keys.Failures.Clear();
+        _controllers.Down.Clear();
+        _roots.Down.Clear();
+        _log.Entries.Clear();
+    }
+
+    public static TheoryData<string, bool, bool> Faults()
+    {
+        var data = new TheoryData<string, bool, bool>();
+        foreach (var fault in new[]
+                 {
+                     "network", "wrapped network", "timeout", "parse error", "no key", "controller not resolvable",
+                     "controller throws", "controller times out", "controller parse error"
+                 })
+            foreach (var deep in new[] { false, true })
+                foreach (var bobFirst in new[] { false, true })
+                    data.Add(fault, deep, bobFirst);
+        return data;
+    }
+
+    [Theory(DisplayName = "A co-signer that cannot be checked is not reported as revoked, and the same request completes later")]
+    [MemberData(nameof(Faults))]
+    public async Task FaultingCoSigner_IsNotReportedAsRevoked_AndCanBeRetried(string fault, bool deep, bool bobFirst)
+    {
+        var leaf = await CoSignedAsync(deep);
+        var both = leaf.Both(bobFirst);
+        var request = await RequestAsync(both, leaf.Alice);
+        Break(leaf.Bob, fault);
+
+        (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeFalse("a copy with only Bob's proof still verifies");
+
+        (await RecordAsync(both, leaf.Alice)).Should().NotBeNull("what could be checked is recorded");
+        (await RecordAsync(both, leaf.Bob)).Should().BeNull();
+        _nonces.Writes.Should().Be(0, "the request has to stay usable");
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(leaf.Bob).And.NotContain(leaf.Alice);
+        _log.Entries.Single(e => e.Level >= LogLevel.Warning).Exception.Should().NotBeNull("the operator needs the cause");
+
+        EndOutage();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+        (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeTrue();
+        foreach (var copy in new[] { both, leaf.AliceOnly, leaf.BobOnly })
+            (await OutcomeAsync(copy)).Should().Be(VerificationOutcome.Revoked);
+        Warnings.Should().BeEmpty();
+    }
+
+    [Theory(DisplayName = "A fault above a co-signer is not reported as revoked either")]
+    [InlineData("network", false)]
+    [InlineData("network", true)]
+    [InlineData("timeout", false)]
+    [InlineData("controller throws", true)]
+    public async Task FaultInTheParentsOwnDelegation_IsNotReportedAsRevoked(string fault, bool bobFirst)
+    {
+        var (upper, lower) = (_dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var (leaf, owner, _, _, _) = await TwoParentsAsync(firstOwner: upper, secondOwner: lower);
+        var both = leaf.Both(bobFirst);
+        var request = await RequestAsync(both, owner);
+        Break(lower, fault);
+
+        (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeFalse();
+
+        (await RecordAsync(both, leaf.Alice)).Should().NotBeNull();
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(leaf.Bob);
+
+        EndOutage();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+        (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeTrue();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    public static TheoryData<string, bool> RootFaults()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var fault in new[] { "raw", "wrapped", "timeout", "parse error", "wrapped parse error" })
+            foreach (var bobFirst in new[] { false, true })
+                data.Add(fault, bobFirst);
+        return data;
+    }
+
+    [Theory(DisplayName = "A root that cannot be looked up keeps neither the other chain from being recorded nor the answer honest")]
+    [MemberData(nameof(RootFaults))]
+    public async Task RootResolverFault_RecordsTheOtherChain_AndIsNotReportedAsRevoked(string fault, bool bobFirst)
+    {
+        var (leaf, owner, _, secondRoot, _) = await TwoParentsAsync();
+        var both = leaf.Both(bobFirst);
+        var request = await RequestAsync(both, owner);
+        _roots.Down[secondRoot.Id] = fault switch
+        {
+            "raw" => new HttpRequestException("down"),
+            "wrapped" => new CapabilityValidationException("lookup failed", new HttpRequestException("down")),
+            "timeout" => new TaskCanceledException("timeout"),
+            "parse error" => new FormatException("unreadable"),
+            _ => new CapabilityValidationException("lookup failed", new FormatException("unreadable")),
+        };
+
+        (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeFalse();
+
+        (await RecordAsync(both, leaf.Alice)).Should().NotBeNull();
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(leaf.Bob);
+
+        EndOutage();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+        (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeTrue();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    [Theory(DisplayName = "A root that the resolver does not know is an answer, not a fault")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnknownRoot_DoesNotWithholdSuccess(bool resolverThrows)
+    {
+        var (leaf, owner, _, secondRoot, _) = await TwoParentsAsync();
+        _roots.Down[secondRoot.Id] = new CapabilityValidationException("no such root");
+        if (!resolverThrows)
+        {
+            _roots.Down.Clear();
+            var unknown = CapabilityJson.Parse(CapabilityJson.Serialize(leaf.BobOnly));
+            unknown.Proof!.Primary.CapabilityChain![0] = "https://unchecked.example/unknown-root";
+            leaf = leaf with { BobProof = unknown.Proof.Primary };
+        }
+
+        (await RevokeAsync(leaf.Both(), owner)).Should().BeTrue();
+        Warnings.Should().BeEmpty();
+    }
+
+    [Theory(DisplayName = "A lookup that fails once is settled by another proof of the same signer")]
+    [InlineData("ABB", 1, "network")]
+    [InlineData("BBA", 1, "network")]
+    [InlineData("BAB", 1, "network")]
+    [InlineData("ABB", 2, "network")]
+    [InlineData("BBA", 2, "network")]
+    [InlineData("ABB", 1, "timeout")]
+    [InlineData("BBA", 1, "timeout")]
+    [InlineData("BAB", 1, "timeout")]
+    public async Task LookupThatFailsOnce_IsSettledByAnotherProofOfTheSigner(string order, int failingLookup, string fault)
+    {
+        var leaf = await CoSignedAsync();
+        var second = await SignAsync(leaf.Capability, leaf.Bob, [leaf.Capability.ParentCapability!]);
+        var bobs = new Queue<Proof>([leaf.BobProof, second]);
+        var copy = With(leaf.Capability, order.Select(signer => signer == 'A' ? leaf.AliceProof : bobs.Dequeue()).ToArray());
+        var lookups = 0;
+        Break(leaf.Bob, fault);
+        var fail = _keys.Failures[leaf.Bob];
+        _keys.Failures[leaf.Bob] = () => ++lookups == failingLookup
+            ? fail()
+            : _dids.ResolvePublicKeyAsync(leaf.BobProof.VerificationMethod);
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeTrue();
+
+        lookups.Should().BeGreaterThan(0);
+        (await RecordAsync(copy, leaf.Alice)).Should().NotBeNull();
+        (await RecordAsync(copy, leaf.Bob)).Should().NotBeNull();
+        Warnings.Should().BeEmpty();
+        foreach (var proof in copy.Proof!.Values)
+            (await OutcomeAsync(With(copy, proof))).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    [Theory(DisplayName = "One signer on two chains: the record of either covers both")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FaultOnOneChain_IsSettledByTheSignersOtherChain(bool faultFirst)
+    {
+        var (bob, lower) = (_dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var (leaf, owner, _, _, _) = await TwoParentsAsync(alice: bob, bob: bob, secondOwner: lower);
+        Break(lower, "network");
+
+        // Both proofs are Bob's. The second chain cannot be checked, but its record would have the same key.
+        (await RevokeAsync(leaf.Both(faultFirst), owner)).Should().BeTrue();
+
+        Warnings.Should().BeEmpty();
+        EndOutage();
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    [Theory(DisplayName = "A refusal on one chain does not settle a fault on another chain of the same signer")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RefusalOnOneChain_DoesNotSettleAFaultOnAnother(bool faultFirst)
+    {
+        var lower = _dids.GenerateDidKey();
+        var (leaf, owner, firstRoot, _, _) = await TwoParentsAsync(secondOwner: lower);
+        // Bob also signed under the first parent, which does not list him.
+        var refused = await SignAsync(leaf.Capability, leaf.Bob, leaf.AliceProof.CapabilityChain!);
+        var copy = With(leaf.Capability, faultFirst
+            ? [leaf.BobProof, leaf.AliceProof, refused]
+            : [refused, leaf.AliceProof, leaf.BobProof]);
+        (await OutcomeAsync(With(copy, refused))).Should().Be(VerificationOutcome.UnauthorizedController);
+        Break(lower, "network");
+
+        (await RevokeAsync(copy, owner)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(leaf.Bob);
+        EndOutage();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Valid);
+    }
+
+    [Fact(DisplayName = "A proof is not judged against a parent that it does not name")]
+    public async Task CoSigner_IsOnlyCheckedAgainstTheParentItsProofNames()
+    {
+        // The first parent copy lists Alice and Bob, the second only Bob. Bob's proof names the second, whose
+        // own delegation cannot be checked. Against the first copy it would verify, which proves nothing.
+        var (upper, lower) = (_dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var root = await RootAsync(upper, lower);
+        var (alice, bob) = (_dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var first = await _caps.DelegateCapabilityAsync(
+            root, ControllerSet.FromValues([alice, bob]), new[] { "read" }, DateTime.UtcNow.AddDays(2), upper);
+        var second = CapabilityJson.Parse(CapabilityJson.Serialize(first));
+        second.Controller = bob;
+        second.Proof = await SignAsync(second, lower, [root.Id]);
+        var leaf = await _caps.DelegateCapabilityAsync(
+            first, _dids.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var bobProof = await SignAsync(leaf, bob, [root.Id, second]);
+        Break(lower, "network");
+
+        // Alice controls the first copy only, so nothing here may give her Bob's scope.
+        (await RevokeAsync(With(leaf, leaf.Proof!.Primary, bobProof), alice)).Should().BeFalse();
+
+        (await RecordAsync(leaf, bob)).Should().BeNull();
+        EndOutage();
+        (await OutcomeAsync(With(leaf, bobProof))).Should().Be(VerificationOutcome.Valid);
+        (await RevokeAsync(With(leaf, bobProof), alice)).Should().BeFalse("she has no authority over that chain");
+        (await RevokeAsync(With(leaf, bobProof), bob)).Should().BeTrue();
+    }
+
+    /// <summary>Alice's proof under the name of a signer that the parent does not list.</summary>
+    private static Proof Junk(Leaf leaf, string did)
+    {
+        var junk = leaf.AliceOnly.Proof!.Primary;
+        junk.VerificationMethod = $"{did}#key-1";
+        return junk;
+    }
+
+    [Theory(DisplayName = "A junk co-signer with a dead host does not withhold success, and its host is never asked")]
+    [InlineData(1, false, false)]
+    [InlineData(1, true, false)]
+    [InlineData(1, false, true)]
+    [InlineData(Limit - 1, true, false)]
+    [InlineData(Limit - 1, false, true)]
+    public async Task JunkCoSignerWithADeadHost_DoesNotWithholdSuccess(int count, bool junkFirst, bool deep)
+    {
+        var leaf = await CoSignedAsync(deep);
+        var junk = Enumerable.Range(0, count).Select(i => Junk(leaf, $"did:web:junk-{i}.example")).ToArray();
+        foreach (var i in Enumerable.Range(0, count))
+            Break($"did:web:junk-{i}.example", "network");
+        var copy = With(leaf.Capability, junkFirst ? [.. junk, leaf.AliceProof] : [leaf.AliceProof, .. junk]);
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeTrue("the parent does not list these signers, so their proofs can never verify");
+
+        _keys.KeyLookups.Should().NotContain(lookup => lookup.StartsWith("did:web:"));
+        Warnings.Should().BeEmpty();
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    [Fact(DisplayName = "A forged proof of a real controller withholds success only while that controller cannot be asked")]
+    public async Task ForgedProofOfARealController_WithholdsSuccessOnlyWhileItsHostIsDown()
+    {
+        var leaf = await CoSignedAsync();
+        var forged = With(leaf.Capability, leaf.BobProof).Proof!.Primary;
+        forged.ProofValue = leaf.AliceProof.ProofValue;
+        var copy = With(leaf.Capability, leaf.AliceProof, forged);
+        var request = await RequestAsync(copy, leaf.Alice);
+        Break(leaf.Bob, "network");
+
+        (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeFalse();
+        EndOutage();
+
+        (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeTrue();
+        (await RecordAsync(copy, leaf.Bob)).Should().BeNull("Bob never signed, so nothing is recorded for him");
+        Warnings.Should().BeEmpty();
+    }
+
+    [Theory(DisplayName = "Without the co-signer the revocation completes by dropping its proof or with an operator's record")]
+    [InlineData("proof dropped", true)]
+    [InlineData("scoped record", true)]
+    [InlineData("scoped record until the capability expires", true)]
+    [InlineData("unscoped record", true)]
+    [InlineData("lapsing scoped record beside an unscoped one", true)]
+    [InlineData("lapsing scoped record", false)]
+    [InlineData("lapsing unscoped record", false)]
+    [InlineData("record for another id", false)]
+    public async Task ProofDropped_OrOperatorRecord_CompletesTheRevocation(string exit, bool completes)
+    {
+        var leaf = await CoSignedAsync();
+        var copy = leaf.Both();
+        Break(leaf.Bob, "network");
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse();
+        _log.Entries.Clear();
+
+        var (bob, lapse) = (RevocationScope.Delegated(leaf.Bob), copy.ExpiresAt!.Value.AddSeconds(-1));
+        switch (exit)
+        {
+            case "proof dropped": copy = leaf.AliceOnly; break;
+            case "scoped record": await OperatorAsync(bob); break;
+            case "scoped record until the capability expires": await OperatorAsync(bob, copy.ExpiresAt); break;
+            case "unscoped record": await OperatorAsync(RevocationScope.Unscoped); break;
+            case "lapsing scoped record beside an unscoped one":
+                await OperatorAsync(bob, lapse);
+                await OperatorAsync(RevocationScope.Unscoped);
+                break;
+            case "lapsing scoped record": await OperatorAsync(bob, lapse); break;
+            case "lapsing unscoped record": await OperatorAsync(RevocationScope.Unscoped, lapse); break;
+            case "record for another id": await OperatorAsync(bob, id: "urn:uuid:another"); break;
+        }
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().Be(completes);
+
+        Warnings.Should().HaveCount(completes ? 0 : 1);
+
+        Task OperatorAsync(RevocationScope scope, DateTime? expiresAt = null, string? id = null) => _revocations.RevokeAsync(new()
+        {
+            CapabilityId = id ?? copy.Id, Scope = scope, RevokedBy = "did:example:operator", ExpiresAt = expiresAt
+        });
+    }
+
+    [Fact(DisplayName = "Revoking again succeeds for anyone with authority and leaves the first record as it is")]
+    public async Task RepeatedRevocation_Succeeds_WithoutChangingTheRecord()
+    {
+        var leaf = await CoSignedAsync();
+        var first = await RequestAsync(leaf.Capability, leaf.Alice, "first");
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), first)).Should().BeTrue();
+        var records = await RecordsAsync();
+        records.Should().OnlyContain(record => record!.RevokedBy == leaf.Alice && record.Reason == "first");
+
+        foreach (var revoker in new[] { leaf.Alice, leaf.Bob, leaf.Holder })
+            (await _verifier.RevokeCapabilityAsync(leaf.Both(), await RequestAsync(leaf.Capability, revoker, "again"))).Should().BeTrue();
+        (await RecordsAsync()).Should().Equal(records);
+
+        (await RevokeAsync(leaf.Both(), _dids.GenerateDidKey())).Should().BeFalse("an outsider learns nothing and records nothing");
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), first)).Should().BeFalse("a completed request is a replay");
+        (await RecordsAsync()).Should().Equal(records);
+
+        async Task<RevocationRecord?[]> RecordsAsync()
+            => [await RecordAsync(leaf.Capability, leaf.Alice), await RecordAsync(leaf.Capability, leaf.Bob)];
+    }
+
+    [Fact(DisplayName = "A signed revocation adds its own record to an operator's, and outlives one that lapses")]
+    public async Task OperatorRecords_AreKept_UnlessTheyLapseTooEarly()
+    {
+        var leaf = await CoSignedAsync();
+        var id = leaf.Capability.Id;
+        var unscoped = await _revocations.RevokeAsync(new()
+            { CapabilityId = id, Scope = RevocationScope.Unscoped, RevokedBy = "did:example:operator" });
+        await _revocations.RevokeAsync(new()
+        {
+            CapabilityId = id, Scope = RevocationScope.Delegated(leaf.Alice), RevokedBy = "did:example:operator",
+            ExpiresAt = leaf.Capability.ExpiresAt!.Value.AddSeconds(-1)
+        });
+
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+
+        (await _revocations.GetRevocationAsync(id, RevocationScope.Unscoped)).Should().BeEquivalentTo(unscoped);
+        foreach (var delegator in new[] { leaf.Alice, leaf.Bob })
+        {
+            var record = await RecordAsync(leaf.Capability, delegator);
+            record!.Scope.Should().Be(RevocationScope.Delegated(delegator), "the operator may withdraw the unscoped record");
+            (record.RevokedBy, record.ExpiresAt).Should().Be((leaf.Alice, null));
+        }
+    }
+
+    [Fact(DisplayName = "How long a root's record has to last is not the request's to say")]
+    public async Task RootWithALapsingRecord_IsRevokedForGood_WhateverTheRequestSays()
+    {
+        var owner = _dids.GenerateDidKey();
+        var root = await RootAsync(owner);
+        var lapse = DateTime.UtcNow.AddDays(2);
+        await _revocations.RevokeAsync(new()
+            { CapabilityId = root.Id, Scope = RevocationScope.Root, RevokedBy = "did:example:operator", ExpiresAt = lapse });
+        var presented = CapabilityJson.Parse(CapabilityJson.Serialize(root));
+        presented.Expires = ZcapTimestamps.Format(lapse.AddDays(-1));
+
+        (await RevokeAsync(presented, owner)).Should().BeTrue();
+
+        (await _revocations.GetRevocationAsync(root.Id, RevocationScope.Root))!.ExpiresAt.Should().BeNull();
+    }
+
+    [Fact(DisplayName = "Chains that a passing record suspends are neither recorded nor reported as revoked")]
+    public async Task ChainsBelowASuspendedAncestor_RecordNothing()
+    {
+        var (leaf, owner, _, _, secondParent) = await TwoParentsAsync();
+        await _revocations.RevokeAsync(new()
+        {
+            CapabilityId = secondParent.Id, Scope = RevocationScope.Unscoped, RevokedBy = "did:example:operator",
+            ExpiresAt = leaf.Capability.ExpiresAt!.Value.AddMinutes(-5)
+        });
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked, "both copies of the parent have one id");
+
+        (await RevokeAsync(leaf.Both(), owner)).Should().BeFalse("both chains verify again once the record lapses");
+
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().BeNull();
+        (await RecordAsync(leaf.Capability, leaf.Bob)).Should().BeNull();
+    }
+
+    [Theory(DisplayName = "A chain below a revoked ancestor counts as revoked only if that record lasts")]
+    [InlineData(null, false, true)]
+    [InlineData(0, false, true)]
+    [InlineData(-1, false, false)]
+    [InlineData(null, true, true)]
+    [InlineData(-1, true, false)]
+    public async Task ChainBelowARevokedAncestor(int? secondsAfterTheLeaf, bool rootSuspendedToo, bool dead)
+    {
+        var lower = _dids.GenerateDidKey();
+        var (leaf, owner, _, secondRoot, secondParent) = await TwoParentsAsync(secondOwner: lower);
+        if (rootSuspendedToo)
+            await _revocations.RevokeAsync(new()
+            {
+                CapabilityId = secondRoot.Id, Scope = RevocationScope.Root, RevokedBy = "did:example:operator",
+                ExpiresAt = leaf.Capability.ExpiresAt!.Value.AddMinutes(-5)
+            });
+        await _revocations.RevokeAsync(new()
+        {
+            CapabilityId = secondParent.Id, Scope = RevocationScope.Delegated(lower), RevokedBy = "did:example:operator",
+            ExpiresAt = secondsAfterTheLeaf is { } seconds ? leaf.Capability.ExpiresAt!.Value.AddSeconds(seconds) : null
+        });
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Valid);
+
+        (await RevokeAsync(leaf.Both(), owner)).Should().Be(dead, "Bob's chain verifies again once the record lapses");
+
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull();
+        (await OutcomeAsync(leaf.Both())).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    [Fact(DisplayName = "Many co-signers that cannot be checked cost a bounded number of lookups and one Warning")]
+    public async Task FaultingCoSigners_StopAtTheLimit_AndWarnOnce()
+    {
+        var others = Enumerable.Range(0, 3 * Limit).Select(_ => _dids.GenerateDidKey()).ToArray();
+        var leaf = await CoSignedAsync(false, others);
+        var proofs = new List<Proof> { leaf.AliceProof };
+        foreach (var signer in others)
+        {
+            proofs.Add(await SignAsync(leaf.Capability, signer, [leaf.Capability.ParentCapability!]));
+            Break(signer, "network");
+        }
+
+        var request = await RequestAsync(leaf.Capability, leaf.Alice);
+        _keys.KeyLookups.Clear();
+        (await _verifier.RevokeCapabilityAsync(With(leaf.Capability, proofs.ToArray()), request)).Should().BeFalse();
+
+        _keys.KeyLookups.Count(lookup => others.Contains(lookup.Split('#')[0])).Should().Be(2 * Limit - 1,
+            "the search tries 16 chains, Alice's among them, and the pass over the co-signers stops after 16 failures");
+        Warnings.Should().ContainSingle().Which.Should().Contain(others[0]);
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull();
+    }
+
+    [Fact(DisplayName = "A co-signer past the search limit that cannot be checked is named too")]
+    public async Task FaultingCoSigner_PastTheLimit_IsNamed()
+    {
+        var leaf = await CoSignedAsync();
+        var junk = Enumerable.Range(0, Limit).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        var copy = With(leaf.Capability, [leaf.AliceProof, .. junk, leaf.BobProof]);
+        Break(leaf.Bob, "network");
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse();
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(leaf.Bob);
+
+        EndOutage();
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse("junk past the limit cannot be told from a chain nobody looked at");
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    [Theory(DisplayName = "A controller that cannot be asked is asked once by the searches and once more afterwards")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnreachableController_IsAskedTwiceAtMost(bool searchTwice)
+    {
+        var leaf = await CoSignedAsync();
+        var junk = Enumerable.Range(0, Limit - 2).Select(i => Junk(leaf, $"did:web:junk-{i}.example")).ToArray();
+        if (searchTwice) // a proof past its own `expires` makes the revocation search again
+            junk[0].AdditionalProperties = new() { ["expires"] = JsonSerializer.SerializeToElement("2020-01-01T00:00:00Z") };
+        var copy = With(leaf.Capability, [.. junk, leaf.AliceProof, leaf.BobProof]);
+        var request = await RequestAsync(copy, leaf.Alice);
+        Break(leaf.Bob, "controller throws");
+        _controllers.Asked.Clear();
+
+        (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeFalse("Bob's document might list any of these signers");
+
+        _controllers.Asked.Count(did => did == leaf.Bob).Should().Be(2);
+    }
+
+    [Theory(DisplayName = "A revoker whose authority cannot be checked records nothing, and one with authority below is not held up")]
+    [InlineData("controller not resolvable")]
+    [InlineData("controller throws")]
+    public async Task RevokerAuthority_IsJudgedByTheControllersThatAnswer(string fault)
+    {
+        var leaf = await CoSignedAsync();
+        var request = await RequestAsync(leaf.AliceOnly, leaf.Bob);
+        Break(leaf.Bob, fault);
+
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeFalse();
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().BeNull();
+        Warnings.Should().ContainSingle().Which.Should().Contain("AuthorizeRevocationAsync failed closed");
+
+        _log.Entries.Clear();
+        (await RevokeAsync(leaf.AliceOnly, leaf.Holder)).Should().BeTrue("the holder controls the leaf, whoever controls the root");
+        Warnings.Should().BeEmpty("the outage did not matter");
+
+        EndOutage();
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "A root whose controller cannot be asked is not revoked, and the operator hears why")]
+    public async Task RootRevocation_ControllerUnreachable_IsLogged()
+    {
+        var owner = _dids.GenerateDidKey();
+        var root = await RootAsync(owner);
+        var request = await RequestAsync(root, owner);
+        Break(owner, "controller not resolvable");
+
+        (await _verifier.RevokeCapabilityAsync(root, request)).Should().BeFalse();
+        Warnings.Should().ContainSingle().Which.Should().Contain("AuthorizeRevocationAsync failed closed");
+
+        EndOutage();
+        (await _verifier.RevokeCapabilityAsync(root, request)).Should().BeTrue();
+    }
+
+    [Theory(DisplayName = "When nothing can be checked the cause is logged once and nothing is recorded")]
+    [InlineData("network", LogLevel.Warning)]
+    [InlineData("controller not resolvable", LogLevel.Warning)]
+    [InlineData("parse error", LogLevel.Debug)]
+    public async Task NothingChecked_LogsTheCause(string fault, LogLevel level)
+    {
+        var leaf = await CoSignedAsync();
+        var request = await RequestAsync(leaf.AliceOnly, leaf.Bob);
+        Break(leaf.Alice, fault);
+
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeFalse();
+
+        _log.Entries.Should().ContainSingle(entry =>
+                entry.Message.Contains("AuthorizeRevocationAsync failed closed") && entry.Exception != null)
+            .Which.Level.Should().Be(level);
+        Omissions.Should().BeEmpty();
+        _nonces.Writes.Should().Be(0);
+
+        EndOutage();
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "What was granted before the record store failed is still recorded")]
+    public async Task StoreFaultAfterAGrant_KeepsTheGrant()
+    {
+        var leaf = await CoSignedAsync();
+        Break(leaf.Bob, "network");
+        var verifier = new VerificationService(
+            _keys, new FailsOnce(_revocations), _nonces, nonceWindow: null, logger: _log, rootResolver: _roots);
+
+        (await verifier.RevokeCapabilityAsync(leaf.Both(), await RequestAsync(leaf.Capability, leaf.Alice))).Should().BeFalse();
+
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull();
+    }
+
+    /// <summary>The first look at an existing record fails: here, whether one covers the unchecked co-signer.</summary>
+    private sealed class FailsOnce(IRevocationService inner) : IRevocationService
+    {
+        private bool _failed;
+
+        public Task<RevocationRecord?> GetRevocationAsync(string capabilityId, RevocationScope scope, CancellationToken cancellationToken = default)
+        {
+            if (_failed)
+                return inner.GetRevocationAsync(capabilityId, scope, cancellationToken);
+            _failed = true;
+            throw new IOException("store unavailable");
+        }
+
+        public Task<RevocationRecord> RevokeAsync(RevocationRequest request, CancellationToken cancellationToken = default)
+            => inner.RevokeAsync(request, cancellationToken);
+        public Task<bool> IsRevokedAsync(string capabilityId, RevocationScope scope, CancellationToken cancellationToken = default)
+            => inner.IsRevokedAsync(capabilityId, scope, cancellationToken);
+        public Task<RevocationRecord?> FindRevocationAsync(IReadOnlyList<RevocationLookup> lookups, CancellationToken cancellationToken = default)
+            => inner.FindRevocationAsync(lookups, cancellationToken);
+    }
+}

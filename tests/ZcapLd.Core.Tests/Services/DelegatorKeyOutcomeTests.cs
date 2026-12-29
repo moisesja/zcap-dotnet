@@ -70,11 +70,13 @@ public class DelegatorKeyOutcomeTests
             parent.ExpiresAt?.AddMinutes(-1) ?? DateTime.UtcNow.AddDays(1), signer);
 
     /// <summary>A grant that both controllers of its root signed; each proof is valid on its own.</summary>
-    private async Task<(Capability Grant, Proof Alice, Proof Bob, string AliceDid, string BobDid, string Holder)> CoSignedAsync()
+    /// <param name="moreControllers">Further controllers of the root, who did not sign.</param>
+    private async Task<(Capability Grant, Proof Alice, Proof Bob, string AliceDid, string BobDid, string Holder)> CoSignedAsync(
+        params string[] moreControllers)
     {
         var (alice, bob, holder) = (_dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey());
         var root = _roots.Register(await _caps.CreateRootCapabilityAsync(
-            new[] { alice, bob }, $"https://example.com/delegator-keys/{Guid.NewGuid()}"));
+            moreControllers.Prepend(bob).Prepend(alice).ToArray(), $"https://example.com/delegator-keys/{Guid.NewGuid()}"));
         var grant = await DelegateAsync(root, holder, alice);
         var bobProof = await _signing.SignCapabilityAsync(
             grant, bob, Proof.CapabilityDelegationPurpose, new object[] { root.Id });
@@ -281,7 +283,7 @@ public class DelegatorKeyOutcomeTests
     }
 
     [Fact]
-    public async Task Revoke_CoSignerLookupTimesOut_RecordsNothing_AndCanBeRetried()
+    public async Task Revoke_CoSignerLookupTimesOut_RecordsTheOthers_AndCanBeRetried()
     {
         var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
         var both = With(grant, alice, bob);
@@ -289,8 +291,9 @@ public class DelegatorKeyOutcomeTests
         InvokerKeyOutcomeTests.Break(_resolver, bobDid, "timeout");
 
         (await _verifier.RevokeCapabilityAsync(both, request)).Should().BeFalse(
-            "recording Alice's scope alone would leave a copy with only Bob's proof usable");
-        (await _verifier.IsCapabilityRevokedAsync(both.Id, RevocationScope.Delegated(aliceDid))).Should().BeFalse();
+            "a copy with only Bob's proof is still usable");
+        (await _verifier.IsCapabilityRevokedAsync(both.Id, RevocationScope.Delegated(aliceDid))).Should().BeTrue(
+            "what could be checked is recorded at once (#195)");
         _nonces.Writes.Should().Be(0);
         Warnings.Should().ContainSingle();
 
@@ -304,16 +307,20 @@ public class DelegatorKeyOutcomeTests
     [InlineData("wrapped network", "wrapped network")]
     [InlineData("network", "parse error")]
     [InlineData("parse error", "parse error")]
+    [InlineData("timeout", "network")]
     public async Task Revoke_CoSignerLookupsFail_WarnsOnceThatTheRecordOmitsThem(string fault, string junkFault)
     {
-        // A lookup that fails, unlike one that times out, leaves the co-signer out of the record, so the operator
-        // must hear of it: a copy carrying only that co-signer's proof stays usable.
+        // A lookup that fails leaves the co-signer out of the record, so the revoker is told no and the operator
+        // hears of it (#195): a copy carrying only that co-signer's proof stays usable.
         var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
         InvokerKeyOutcomeTests.Break(_resolver, bobDid, fault);
 
-        await RevokeAsync(With(grant, alice, Junk(grant, alice, 0, junkFault), bob), aliceDid);
+        var copy = With(grant, alice, Junk(grant, alice, 0, junkFault), bob);
+        (await _verifier.RevokeCapabilityAsync(
+            copy, await _signing.SignRevocationAsync(copy.Id, aliceDid, copy.InvocationTarget))).Should().BeFalse();
 
-        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer");
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(bobDid)
+            .And.NotContain("junk", "nobody could ever verify that proof");
     }
 
     /// <summary>Makes only the numbered key lookups of <paramref name="did"/> fail; the others succeed.</summary>
@@ -332,16 +339,18 @@ public class DelegatorKeyOutcomeTests
     [Theory]
     [InlineData("alice,bob,bob", "1", true)]
     [InlineData("alice,bob,bob", "2", true)] // the first one is recorded, so there is no second lookup
-    [InlineData("bob,alice,bob", "12", true)] // fails in the chain search and once more for the record
-    [InlineData("alice,bob", "1", false)]
-    [InlineData("alice,bob,bob", "12", false)]
+    [InlineData("bob,alice,bob", "12", true)] // fails for both chains; asked once more for the record
+    [InlineData("alice,bob", "1", true)] // likewise
+    [InlineData("alice,bob", "12", false)]
+    [InlineData("alice,bob,bob", "1234", false)]
     public async Task Revoke_WarnsOnlyWhenACoSignerIsStillMissingFromTheRecord(string proofs, string failures, bool bobRecorded)
     {
         var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
         var copy = With(grant, proofs.Split(',').Select(name => name == "alice" ? alice : bob).ToArray());
         FailLookups(bobDid, "network", failures.Select(digit => digit - '0').ToArray());
 
-        await RevokeAsync(copy, aliceDid);
+        (await _verifier.RevokeCapabilityAsync(copy, await _signing.SignRevocationAsync(copy.Id, aliceDid, copy.InvocationTarget)))
+            .Should().Be(bobRecorded, "success means that nobody is missing (#195)");
 
         (await IsRecordedAsync(copy, aliceDid)).Should().BeTrue();
         (await IsRecordedAsync(copy, bobDid)).Should().Be(bobRecorded);
@@ -356,12 +365,14 @@ public class DelegatorKeyOutcomeTests
     [InlineData(false)]
     public async Task Revoke_ACoSignerWhoIsRecordedLater_DoesNotSettleAnother(bool missingFirst)
     {
-        var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync();
+        // The root lists the missing signer: anyone else would be refused for good, whatever its lookup says (#195).
+        var (grant, alice, bob, aliceDid, bobDid, _) = await CoSignedAsync("did:web:junk-0.example");
         var missing = Junk(grant, bob, 0, "parse error");
         var copy = missingFirst ? With(grant, alice, missing, bob, bob) : With(grant, alice, bob, bob, missing);
         FailLookups(bobDid, "network", 1);
 
-        await RevokeAsync(copy, aliceDid);
+        (await _verifier.RevokeCapabilityAsync(
+            copy, await _signing.SignRevocationAsync(copy.Id, aliceDid, copy.InvocationTarget))).Should().BeFalse();
 
         (await IsRecordedAsync(copy, bobDid)).Should().BeTrue();
         (await IsRecordedAsync(copy, "did:web:junk-0.example")).Should().BeFalse();
