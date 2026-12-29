@@ -74,6 +74,12 @@ decide.
 
 Ask of every "exceptions are handled" claim which ones are exempt and whether production can raise them.
 
+**Calls into application code**
+- Trace every call the change makes into getters, converters, `Validate`, `IsAttenuationOf`, handlers and stores, and
+  compare the number, the order and the ambient state (`AsyncLocal`, ambient options) with the base. Do it alone and
+  from inside another call, because application code may call the library back. An extra read of a getter can change an
+  answer, however harmless the getter looks.
+
 ## After a finding
 
 - Re-run the original attack and its variants: strip, swap, reorder, duplicate, one level deeper, both orders. Several

@@ -72,20 +72,13 @@ internal sealed class CaveatJsonEncoder : JavaScriptEncoder
 
         public void OnText(ReadOnlySpan<char> text)
         {
-            if (refuse || _ended)
-                return;
-            foreach (var rune in text.EnumerateRunes()) // gives U+FFFD for an unpaired surrogate
-            {
-                if (rune != Rune.ReplacementChar)
-                    continue;
+            // Ill-formed text is written as U+FFFD too. Both scans run on every value, so neither decodes nor copies it.
+            if (!refuse && !_ended && (text.Contains('\ufffd') || !IsWellFormed(text, isFinalBlock: true)))
                 Add(text.ToString());
-                return;
-            }
         }
 
         public void OnText(ReadOnlySpan<byte> utf8Text)
         {
-            // Invalid UTF-8 is written as U+FFFD too. Decoding the text to find out would copy every value.
             if (!refuse && !_ended && (utf8Text.IndexOf("\ufffd"u8) >= 0 || !Utf8.IsValid(utf8Text)))
                 Add(Convert.ToHexString(utf8Text));
         }
@@ -182,8 +175,9 @@ internal sealed class CaveatJsonEncoder : JavaScriptEncoder
 
     private static bool IsWellFormed(ReadOnlySpan<char> text, bool isFinalBlock)
     {
-        while (!text.IsEmpty)
+        for (int next; (next = text.IndexOfAnyInRange('\ud800', '\udfff')) >= 0;)
         {
+            text = text[next..];
             var status = Rune.DecodeFromUtf16(text, out _, out var length);
             if (status != OperationStatus.Done)
                 return status == OperationStatus.NeedMoreData && !isFinalBlock;

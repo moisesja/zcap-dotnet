@@ -227,6 +227,51 @@ public class CaveatJsonEncoderTests
         clean.Should().BeGreaterThan(50_000);
     }
 
+    [Fact(DisplayName = "UTF-16 is reported exactly when reading it by character gives a U+FFFD")]
+    public void Recording_ScansUtf16WithoutCopyingIt()
+    {
+        int reported = 0, clean = 0;
+        void Check(ReadOnlySpan<char> text)
+        {
+            var operation = new CaveatJsonEncoder.Operation(refuse: false);
+            operation.OnText(text);
+            var expected = false;
+            foreach (var rune in text.EnumerateRunes())
+                expected |= rune == Rune.ReplacementChar;
+            var agrees = expected
+                ? operation.Replaced.Count == 1 && operation.Replaced[0] == text.ToString()
+                : operation.Replaced.Count == 0;
+            if (!agrees)
+                Assert.Fail($"{Convert.ToHexString(MemoryMarshal.AsBytes(text))}: expected {expected}");
+            _ = expected ? reported++ : clean++;
+        }
+
+        // Every text of up to four of these: both ends of both surrogate ranges, their neighbours, and U+FFFD's.
+        const string Units = "a\ud7ff\ud800\udbff\udc00\udfff\ue000\ufffc\ufffd\ufffe";
+        Span<char> units = stackalloc char[4];
+        Check([]);
+        for (var length = 1; length <= units.Length; length++)
+            for (var i = 0; i < (int)Math.Pow(Units.Length, length); i++)
+            {
+                for (int at = 0, rest = i; at < length; at++, rest /= Units.Length)
+                    units[at] = Units[rest % Units.Length];
+                Check(units[..length]);
+            }
+
+        // Longer texts, so that the vectorized paths run, with at most one of them anywhere.
+        var random = new Random(1866);
+        for (var i = 0; i < 20_000; i++)
+        {
+            var text = string.Concat(Enumerable.Repeat(i % 2 == 0 ? "x" : "😀", random.Next(1, 80))).ToCharArray();
+            Check(text);
+            text[random.Next(text.Length)] = Units[random.Next(Units.Length)];
+            Check(text);
+        }
+
+        reported.Should().BeGreaterThan(20_000);
+        clean.Should().BeGreaterThan(20_000);
+    }
+
     private static void AssertTellsApart<T>(List<T> texts, Action<Utf8JsonWriter, T> write)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);
