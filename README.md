@@ -362,6 +362,9 @@ var verifier = new VerificationService(resolver, revocations, nonces,
 
 - Every parameter is signed. Each type gets a pinned context, and undeclared parameters,
   unregistered types and non-canonical numbers are rejected rather than silently dropped.
+- Issuing a caveat that holds an unpaired UTF-16 surrogate or invalid UTF-8 throws a
+  `CapabilityValidationException` and signs nothing, within the
+  [limits for custom converters](docs/CAVEAT-PROFILE.md#registering-types) (#186).
 - Every delegated link must restate and narrow each parent caveat; the issuer inherits
   unrestated ones.
 - Only invocation verification authorizes. Chain and proof checks return

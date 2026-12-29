@@ -120,7 +120,7 @@ public class CapabilityService : ICapabilityService
             throw new ArgumentException($"Delegated target {CanonicalIri.TargetMessage}.",
                 invocationTarget is null ? nameof(parentCapability) : nameof(invocationTarget));
         CapabilityProfile.EnsureSupported(parentCapability, caveats: _caveats);
-        var caveatEntries = BuildCaveats(parentCapability, caveats);
+        var caveatEntries = CaveatJsonEncoder.Outside(() => BuildCaveats(parentCapability, caveats));
         if (!InvocationTargetPolicy.IsValid(target, parentCapability.InvocationTarget, allowAttenuation: true))
             throw new ArgumentException("Delegated target must match or narrow the parent target.", nameof(invocationTarget));
 
@@ -196,7 +196,7 @@ public class CapabilityService : ICapabilityService
                 throw new ArgumentException($"Caveat type '{caveat.Type}' is given more than once.", nameof(requested));
             var json = CaveatCodec.Write(caveat, _caveats);
             if (inherited.FirstOrDefault(entry => entry.Registration.Type == caveat.Type)?.Value is { } parentCaveat &&
-                !CaveatCodec.Narrows(caveat, parentCaveat))
+                !caveat.IsAttenuationOf(parentCaveat))
                 throw new InvalidOperationException(
                     $"Caveat '{caveat.Type}' would widen the parent's caveat. Child capabilities cannot expand authority.");
             result[caveat.Type] = json;

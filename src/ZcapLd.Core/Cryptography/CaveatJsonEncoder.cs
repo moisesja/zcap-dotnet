@@ -2,6 +2,7 @@ using System.Buffers;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Unicode;
 
 namespace ZcapLd.Core.Cryptography;
 
@@ -84,7 +85,8 @@ internal sealed class CaveatJsonEncoder : JavaScriptEncoder
 
         public void OnText(ReadOnlySpan<byte> utf8Text)
         {
-            if (!refuse && !_ended && Encoding.UTF8.GetString(utf8Text).Contains('\ufffd'))
+            // Invalid UTF-8 is written as U+FFFD too. Decoding the text to find out would copy every value.
+            if (!refuse && !_ended && (utf8Text.IndexOf("\ufffd"u8) >= 0 || !Utf8.IsValid(utf8Text)))
                 Add(Convert.ToHexString(utf8Text));
         }
 
@@ -104,8 +106,10 @@ internal sealed class CaveatJsonEncoder : JavaScriptEncoder
         => During(operation = new Operation(refuse: false), write);
 
     /// <summary>
-    /// Runs <paramref name="action"/> outside of any operation. For caveat code that runs while a capability is read or
-    /// verified: a caveat class may do that in a getter while its own caveat is written or compared.
+    /// Runs <paramref name="action"/> outside of any operation, up to its last continuation if it is asynchronous. A caveat
+    /// class may register, issue, read or verify in a getter while its own caveat is written or compared. So whenever the
+    /// library calls caveat or handler code, it does so in here. The one exception is the serialization that an operation
+    /// is for.
     /// </summary>
     internal static T Outside<T>(Func<T> action) => During(null, action);
 

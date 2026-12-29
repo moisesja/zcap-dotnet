@@ -181,6 +181,52 @@ public class CaveatJsonEncoderTests
             => maxLength == 0 ? [[]] : Words(alphabet, maxLength - 1).SelectMany(word => alphabet.Select(letter => (T[])[.. word, letter]));
     }
 
+    [Fact(DisplayName = "UTF-8 is reported exactly when decoding it gives a U+FFFD")]
+    public void Recording_ScansUtf8WithoutDecodingIt()
+    {
+        int reported = 0, clean = 0;
+        void Check(ReadOnlySpan<byte> text)
+        {
+            var operation = new CaveatJsonEncoder.Operation(refuse: false);
+            operation.OnText(text);
+            var expected = Encoding.UTF8.GetString(text).Contains('\ufffd');
+            var agrees = expected
+                ? operation.Replaced.Count == 1 && operation.Replaced[0] == Convert.ToHexString(text)
+                : operation.Replaced.Count == 0;
+            if (!agrees)
+                Assert.Fail($"{Convert.ToHexString(text)}: expected {expected}");
+            _ = expected ? reported++ : clean++;
+        }
+
+        // Every sequence of up to two bytes, every one of three that starts like a three-byte character, and U+FFFD's
+        // neighbours.
+        Span<byte> bytes = stackalloc byte[3];
+        Check([]);
+        for (var i = 0; i < 0x10000; i++)
+        {
+            (bytes[0], bytes[1]) = ((byte)(i >> 8), (byte)i);
+            Check(bytes[..1]);
+            Check(bytes[..2]);
+            for (var lead = 0xE0; lead <= 0xEF; lead++)
+            {
+                (bytes[0], bytes[1], bytes[2]) = ((byte)lead, (byte)(i >> 8), (byte)i);
+                Check(bytes);
+            }
+        }
+
+        // Longer texts, so that the vectorized paths run, with the interesting bytes anywhere.
+        var random = new Random(1865);
+        for (var i = 0; i < 20_000; i++)
+        {
+            var text = RandomUtf8(random, damaged: i % 2 == 0);
+            Check(text);
+            Check([.. Encoding.ASCII.GetBytes(new string('x', random.Next(100))), .. text]);
+        }
+
+        reported.Should().BeGreaterThan(50_000);
+        clean.Should().BeGreaterThan(50_000);
+    }
+
     private static void AssertTellsApart<T>(List<T> texts, Action<Utf8JsonWriter, T> write)
     {
         var seen = new HashSet<string>(StringComparer.Ordinal);

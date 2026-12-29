@@ -425,6 +425,14 @@ public partial class CaveatIllFormedTextTests
                && CutAndShareOptionsConverter.Serialize(V).AsSpan().SequenceEqual(CutAndShareOptionsConverter.Serialize(other.V));
     }
 
+    /// <summary>Its type depends on its value, which it serializes to find out.</summary>
+    public sealed class CutWithComputedType : Caveat
+    {
+        public override string Type => CutAndShareOptionsConverter.Serialize(V).Length <= 100 ? "Cut" : "TooLarge";
+        [JsonPropertyName("v"), JsonConverter(typeof(CutAndShareOptionsConverter))] public string? V { get; init; }
+        [JsonPropertyName("n")] public int N { get; init; }
+    }
+
     /// <summary>A getter that runs application code while the caveat is written or compared.</summary>
     public sealed class CallsBack : Caveat
     {
@@ -862,6 +870,69 @@ public partial class CaveatIllFormedTextTests
         Compare("{\"a\":1,\"a\":1}", "eu\ud83d").Should().NotThrow().Which.Should().BeTrue();
     }
 
+    [Fact(DisplayName = "Without ill-formed text the comparison answers and throws as the plain one, for any converter output")]
+    public void IsAttenuationOf_AnyConverterOutput_MatchesThePlainComparison()
+    {
+        var typeInfo = CaveatCodec.ResolveTypeInfo(typeof(Raw), new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver());
+        static string Outcome(Func<bool> compare)
+        {
+            try
+            {
+                return compare().ToString();
+            }
+            catch (Exception ex)
+            {
+                return ex is JsonException ? nameof(JsonException) : ex.GetType().Name;
+            }
+        }
+
+        string Deep(int depth) => new string('[', depth) + new string(']', depth);
+        string[] outputs =
+        [
+            "1", "1.0", "1e0", "10e-1", "-0", "0", "1 ", "1,", "1 2", "[1,]", "[1", "/*c*/1", "1//c", "tru", "null", "\"a\"", "\"\\u0061\"",
+            "{\"a\":1,\"b\":2}", "{\"b\":2,\"a\":1}", "{\"a\":1,}", "{\"a\":1,\"a\":1}", "{\"a\":1}{", "1,\"Json\":2", "1,\"extra\":2",
+            "\"\\ud800\"", "\"\\ufffd\"", "\"\ufffd\"", Deep(62), Deep(63), Deep(64), Deep(65), "\u00a01",
+        ];
+
+        var answers = new HashSet<string>();
+        foreach (var one in outputs)
+        foreach (var two in outputs)
+        {
+            var (first, second) = (new Raw { Json = one, V = "abc" }, new Raw { Json = two, V = "abc" });
+            var expected = Outcome(() => JsonElement.DeepEquals(
+                JsonSerializer.SerializeToElement(first, typeInfo), JsonSerializer.SerializeToElement(second, typeInfo)));
+            Outcome(() => first.IsAttenuationOf(second)).Should().Be(expected, "{0} and {1}", one, two);
+            answers.Add(expected);
+        }
+
+        answers.Should().Contain(["True", "False", nameof(JsonException)]);
+    }
+
+    [Theory(DisplayName = "Comparing well-formed values allocates about as much as the plain comparison")]
+    [InlineData("JsonElement")]
+    [InlineData("strings")]
+    public void IsAttenuationOf_WellFormedValues_DoesNotCopyThem(string shape)
+    {
+        var texts = Enumerable.Range(0, 15).Select(i => new string((char)('a' + i), 4000)).ToArray();
+        Caveat Create() => shape == "strings" ? new Arr { V = texts } : new Elm { V = JsonSerializer.SerializeToElement(texts) };
+        var (first, second) = (Create(), Create());
+        var typeInfo = CaveatCodec.ResolveTypeInfo(first.GetType(), new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver());
+
+        static long PerCall(Func<bool> compare)
+        {
+            for (var i = 0; i < 50; i++)
+                compare().Should().BeTrue();
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 200; i++)
+                compare();
+            return (GC.GetAllocatedBytesForCurrentThread() - before) / 200;
+        }
+
+        var plain = PerCall(() => JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(first, typeInfo), JsonSerializer.SerializeToElement(second, typeInfo)));
+        PerCall(() => first.IsAttenuationOf(second)).Should().BeLessThan(plain * 5 / 4);
+    }
+
     [Fact(DisplayName = "A value of the greatest depth can still be issued")]
     public async Task Issue_DeepestValue_IsSigned()
     {
@@ -1114,5 +1185,23 @@ public partial class CaveatIllFormedTextTests
             new CaveatTypeRegistry().Register<CallsBack>("CallsBack"));
 
         inside.Should().Equal(revoked ? Every(VerificationOutcome.Revoked) : Accepted);
+    }
+
+    [Fact(DisplayName = "A caveat whose type depends on its value can be read while another caveat is issued")]
+    public async Task Read_InsideIssuing_ComputedType_IsUnaffected()
+    {
+        var bed = new CutBed();
+        var capability = CaveatTestBed.RoundTrip(
+            await bed.Issuer.DelegateAsync(await bed.Issuer.RootAsync(), new Loose { V = "eu\U0001F600" }));
+        var registry = new CaveatTypeRegistry().Register<CutWithComputedType>("Cut");
+        string? Read() => ((CutWithComputedType)capability.GetCaveats(registry).Should().ContainSingle().Which).V;
+        string.Equals(Read(), "eu\ud83d", StringComparison.Ordinal).Should().BeTrue("control: alone, it is read");
+        string? inside = null;
+
+        var written = CaveatCodec.Write(new CallsBack { V = "x", W = "y", OnRead = () => inside = Read() },
+            new CaveatTypeRegistry().Register<CallsBack>("CallsBack"));
+
+        string.Equals(inside, "eu\ud83d", StringComparison.Ordinal).Should().BeTrue();
+        written.GetProperty("v").GetString().Should().Be("x");
     }
 }

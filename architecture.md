@@ -244,8 +244,9 @@ equal only when the JSON and the records are the same. Ill-formed text throws no
 the text they would see without #186. That matters because the verifier checks attenuation before revocation: a
 fault there would turn `Revoked` into `CouldNotVerify`, and a holder could cause it by adding a caveat below
 the revoked link. The request belongs to the operation (an `AsyncLocal`) and ends with it. It is not on the
-options, because a converter may keep the options it is given. Caveat code that runs while a capability is read
-or verified runs outside of it, because a getter may do that while its own caveat is written.
+options, because a converter may keep the options it is given. When the library runs caveat or handler code to
+register, issue, read or verify, it does so outside of the request, because a getter may use the library while its
+own caveat is written. `CaveatCodeScopeTests` logs each such call; wrap a new one in `CaveatJsonEncoder.Outside`.
 
 `Caveat.IsAttenuationOf`, which has no registry in scope, compares parameters through a
 process-wide `Type -> JsonTypeInfo` metadata cache that both overloads fill; the cache holds
