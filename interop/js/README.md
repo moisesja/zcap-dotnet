@@ -20,8 +20,9 @@ covered.
 | `invoke-verify.mjs` | Verifies an invocation: `node invoke-verify.mjs <securedDocFile> <rootFile> [expectedAction] [expectedTarget]`. The defaults are `read` and `https://example.com/api/items`. |
 | `profile.mjs` | Checks target attenuation in both directions, and that .NET refuses caveats: `node profile.mjs <path to ZcapLd.Interop.dll>`. It calls the .NET CLI and works in a temporary directory that it deletes. |
 
-The three generators write into `../vectors/`, which Git ignores. The two verifiers print `PASS` and exit 0, or print
-`FAIL` with the error chain and exit 1.
+The three generators write into `../vectors/`, which Git ignores. The two verifiers print `PASS`, or `FAIL` with the
+reason and the error chain. [`../README.md`](../README.md#answers-of-the-verify-commands) lists every answer and exit
+code.
 
 ## Setup
 
@@ -78,6 +79,7 @@ The last command exits 1 and prints:
 
 ```
 FAIL
+Invalid signature.
 {
   "name": "VerificationError",
   "message": "Verification error(s).",
@@ -90,7 +92,7 @@ FAIL
 }
 ```
 
-Check the message as well as the exit code, because a test can fail before it reaches the signature:
+Check the reason as well as the exit code, because a test can fail before it reaches the signature:
 
 - Adding a property that the contexts do not define gives a JSON-LD `Safe mode validation error.`
 - Changing an invocation's `capabilityAction` gives `Did not verify any proofs` unless you also pass the changed action
