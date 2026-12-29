@@ -439,8 +439,8 @@ proof or co-controller revokes it, and a revoked delegated id re-presented as a
 self-asserted root is not matched, which matters only to an application that accepts a
 holder-supplied root object.
 
-A successful signed revocation means that the presented capability no longer verifies on that
-verifier, whichever of its proofs a holder keeps (#195). The proofs of a leaf can name different
+A successful signed revocation means that chain and invocation verification refuse the presented
+capability on that verifier, whichever of its proofs a holder keeps (#195). The proofs of a leaf can name different
 copies of its parent, so the revocation walks every chain that verification would follow, not
 only the first that matches, and judges the revoker on each: controlling a link of one chain
 gives no authority over a chain that another delegator closed.
@@ -455,7 +455,7 @@ any number of chains, so a live chain must never depend on that walk.
 
 If a walk was cut short, a check failed or a chain could not be read, one more pass takes the leaf's
 other proofs that name the first granted chain, embedded parent included, and stops after 16
-failures. The call returns false, keeps what it recorded and does not consume the nonce when:
+failures. It starts with the signers that the parent lists as controllers. The call returns false, keeps what it recorded and does not consume the nonce when:
 
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
   lapses before the capability expires;
@@ -473,8 +473,9 @@ failures. The call returns false, keeps what it recorded and does not consume th
   proofs of this kind that the walks reached. One that does not verify counts as junk, even if it is a
   genuine proof with a member added that no context defines: the copy then says no more about that
   signer than one from which the proof was removed;
-- the same for a chain on which a signature above the leaf does not verify. DataProofs refuses some
-  proofs for the way they are written, and its answer does not differ from the one for a forged proof.
+- the same for a chain on which a signature above the leaf does not verify, also when the leaf's proof
+  led to other chains as well. DataProofs refuses some proofs for the way they are written, and its answer
+  does not differ from the one for a forged proof.
 
 Three spellings need no such rule, because the second walk reads them the way they were signed: a
 delegation purpose written as an IRI, a null in a `capabilityChain` or an `allowedAction`, which RDFC
@@ -484,14 +485,16 @@ that the grandparent does not allow. The same walk reads a chain entry of a type
 such as a `JsonNode`, as the JSON it stands for.
 
 One Warning per call names the delegators left out for a failed lookup, an unreadable chain or the
-limit, and for the limit it also says what to do. It names up to 16, the controllers of the verified
-parent first, so that junk cannot push a co-signer out of it. If the limit is reached and nothing could be
-recorded, a Warning says that instead.
+limit, and for the limit it also says what to do. It names up to 16 and says when there are more. The
+controllers of the first recorded chain's parent come first. A co-signer under another copy of the parent, or one
+whose key belongs to a DID that the parent does not list, has no such place, so junk can take the 16. If
+the limit is reached and nothing could be recorded, a Warning says that instead.
 
 A proof that can never verify does not count, or a junk proof whose host never answers would keep
 a revocation from succeeding. So a revocation asks the controllers of the parent, which is
 verified by then, before it looks up the signer's key, where verification checks the signature
-first. A holder who wants a `false` can still get one, because each of these might be genuine: a
+first. If all refuse, the key is not looked up. If some give no answer, the signature is checked next, and one
+that does not verify settles the proof. A holder who wants a `false` can still get one, because each of these might be genuine: a
 forged proof under the name of a listed controller, while that controller cannot be reached; the
 same under a copy of the parent that the holder delegated from another capability of their own,
 with a controller they chose; a proof on a chain that cannot be read; more chains than the limit.
@@ -507,7 +510,8 @@ A controller that refuses a signer is not asked about that signer again, one tha
 asked about it at most twice, and a root that cannot be looked up once per walk. No answer about one
 signer says nothing about another: a resolver may throw on what a holder wrote as a junk proof's
 `verificationMethod`, and the genuine signer and the revoker still have to be judged. A capability
-under a parent with n controllers can cost up to n questions for each proof examined.
+under a parent with n controllers can cost up to n questions for each proof examined, but no more than
+16 unanswered ones for a proof whose signature does not verify.
 
 An existing record is left as it is, so a repeated revocation succeeds without rewriting who
 revoked first and why. Like the reference server, which refuses a duplicate, the signed path

@@ -102,7 +102,7 @@ status does not tell these cases apart; the log does.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it.
 - **More than 16 chains.** The Warning says so and names up to 16 delegators that are not recorded, starting with
-  those that the parent lists as controllers. A chain that
+  those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
   parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
   for it, as above.
@@ -114,11 +114,10 @@ chain cannot be reached any more, send the copy without the proofs that lead to 
 is on a parent's proof. That returns `true` if the signer may revoke every chain that is left.
 
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
-A parent with a controller that cannot be asked is the exception: its document might list the signer. That
+A parent with a controller that cannot be asked is the exception: its document might list the signer. Then the
+signature decides, and the proof holds the revocation back if it verifies or if its key cannot be looked up. That
 includes a controller whose DID method has only a key resolver registered, until one that implements
-`IVerificationRelationshipResolver` replaces it. If you write such a resolver, answer `NotAuthorized` for a
-verification method that it does not understand. If it throws, the proof with that method cannot be ruled out, and the
-answer is `false` until the proof is dropped. The other chains are recorded all the same.
+`IVerificationRelationshipResolver` replaces it.
 
 A resolver decides what counts as an answer. `CapabilityValidationException` without an inner exception, and
 the resolution errors `notFound`, `invalidDid`, `invalidDidUrl`, `methodNotSupported` and

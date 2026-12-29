@@ -48,6 +48,7 @@ decide.
 - Respell a genuine proof without touching a signed statement: an id as `{"id": …}`, a term as its IRI, an array of
   one, a null in an array, a blank node identifier as `id`, an embedded parent without its `@context`. Then ask what
   the verifier no longer sees.
+- A proof that leads to two chains, the first refused for good. What the second one says must still count.
 - A resolver that throws on what a junk proof names. What is remembered from it must not decide for a genuine signer.
 - A junk proof beside a valid one, in both positions. The valid one must still pass, unless the junk is unsupported
   content, which refuses the whole capability by design.

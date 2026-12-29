@@ -171,7 +171,7 @@ delegating from a delegated capability that has none.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
 - **A successful revocation stops the capability (#195).** `RevokeCapabilityAsync` could return true, and the
   ASP.NET endpoint `200`, while the capability kept working under another of its proofs. True now means that
-  the presented capability no longer verifies on this verifier, whichever of its proofs a holder keeps:
+  chain and invocation verification refuse the presented capability, whichever of its proofs a holder keeps:
   - The proofs of one capability can name different copies of its parent. 6.0.1 recorded the first of those
     chains only. Every chain on which the revoker may revoke is now recorded.
   - A co-signer whose key, controller document or root could not be looked up was left out without a word to

@@ -284,7 +284,8 @@ public interface IVerificationService
     /// <param name="capability">The capability to revoke, with its full delegation chain (for authorization).</param>
     /// <param name="signedRevocation">The signed revocation request (from <see cref="ISigningService.SignRevocationAsync"/>).</param>
     /// <param name="rootCapability">The root capability the chain references by id</param>
-    /// <returns>True if authenticated, authorized, fresh, and recorded; otherwise false.</returns>
+    /// <returns>True and false mean the same as for the overload without a root, for chains that end at
+    /// <paramref name="rootCapability"/>.</returns>
     /// <exception cref="ArgumentNullException">Any argument is null.</exception>
     Task<bool> RevokeCapabilityAsync(Capability capability, Invocation signedRevocation, Capability rootCapability);
 

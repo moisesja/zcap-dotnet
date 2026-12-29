@@ -51,7 +51,7 @@ inherited caveats. Only invocation verification authorizes caveats; chain checks
 it for path/query narrowing. The target API must enforce parameter semantics.
 
 Use `IRevocationStore` and signed revocation requests. `RevokeCapabilityAsync` returns `true`
-only when the presented capability no longer verifies on this verifier. `false` can follow a
+only when chain and invocation verification refuse the presented capability from now on. `false` can follow a
 partial revocation, for example when a co-signer's key could not be looked up; the same request
 can then be retried. Replicated verifiers must share authoritative revocation state; there is no
 automatic polling of a URI supplied by a capability holder. `INonceStore` must likewise be

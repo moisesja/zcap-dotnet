@@ -692,19 +692,61 @@ public class UncheckedCoSignerRevocationTests
 
         (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeFalse("Bob's document might list any of these signers");
 
-        _controllers.Questions.Where(question => question.Controller == leaf.Bob).GroupBy(question => question.Method)
-            .Should().HaveCount(Limit - 1, "all but Alice, whose own document answers").And.OnlyContain(group => group.Count() == 2);
+        var asked = _controllers.Questions.Where(question => question.Controller == leaf.Bob).GroupBy(question => question.Method)
+            .ToDictionary(group => group.Key, group => group.Count());
+        asked.Should().HaveCount(Limit - 1, "all but Alice, whose own document answers");
+        asked.Remove(leaf.BobProof.VerificationMethod, out var aboutBob).Should().BeTrue();
+        aboutBob.Should().Be(2);
+        asked.Values.Should().OnlyContain(count => count == 1, "a junk proof is settled by its signature");
+    }
+
+    // A holder can delegate a parent of their own to any number of made-up controllers.
+    [Theory(DisplayName = "Controllers that cannot be asked are not all asked about a junk proof")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManyUnreachableControllers_AreNotAllAskedAboutJunk(bool junkFirst)
+    {
+        const int Down = 200;
+        var alice = _dids.GenerateDidKey();
+        var down = Enumerable.Range(0, Down).Select(i => $"did:web:down-{i}.example").ToArray();
+        foreach (var did in down) Break(did, "controller not resolvable");
+        var root = await RootAsync([.. down, alice]);
+        var capability = await _caps.DelegateCapabilityAsync(root, _dids.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var genuine = capability.Proof!.Primary;
+        var junk = Enumerable.Range(0, Limit - 1).Select(i =>
+        {
+            var proof = With(capability, genuine).Proof!.Primary;
+            proof.VerificationMethod = $"did:web:junk-{i}.example#key-1";
+            _keys.Fail($"did:web:junk-{i}.example", new CapabilityValidationException("no such key"));
+            return proof;
+        }).ToArray();
+        var copy = With(capability, junkFirst ? [.. junk, genuine] : [genuine, .. junk]);
+        var request = await RequestAsync(copy, alice);
+        (await OutcomeAsync(copy)).Should().Be(VerificationOutcome.Valid);
+        _controllers.Questions.Clear();
+        _log.Entries.Clear();
+
+        (await _verifier.RevokeCapabilityAsync(copy, request)).Should().BeTrue("Alice's own document lists her, and nobody signed the junk");
+
+        _controllers.Questions.Count(question => question.Controller.StartsWith("did:web:down")).Should().Be(Down + (Limit - 1) * Limit,
+            "all are asked about Alice, who signed the capability and the request, and a few about each junk proof");
+        Warnings.Should().BeEmpty();
     }
 
     // A holder can write anything as a proof's verificationMethod, and a resolver may throw on it.
     [Theory(DisplayName = "A resolver that throws on a junk proof's method does not keep the live chain from being recorded")]
-    [InlineData(true, true, false)]
-    [InlineData(true, true, true)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(false, true, true)]
-    public async Task ResolverThatThrowsOnOneMethod_DoesNotHideTheLiveChain(bool junkFirst, bool deep, bool ownerRevokes)
+    [InlineData(true, true, false, false)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, true, true)]
+    public async Task ResolverThatThrowsOnOneMethod_DoesNotHideTheLiveChain(bool junkFirst, bool deep, bool ownerRevokes, bool keyFaults)
     {
+        if (keyFaults) Break("https://junk.example/key", "network");
+        else _keys.Fail("https://junk.example/key", new CapabilityValidationException("not a DID"));
         var leaf = await CoSignedAsync(deep);
         var revoker = ownerRevokes ? (await _roots.ResolveRootAsync((string)leaf.AliceProof.CapabilityChain![0]))!.Controller!.Values[0] : leaf.Alice;
         _controllers.ThrowsForMethod = "https://junk.example/key";
@@ -713,11 +755,14 @@ public class UncheckedCoSignerRevocationTests
         var copy = With(leaf.Capability, junkFirst ? [junk, leaf.AliceProof, leaf.BobProof] : [leaf.AliceProof, junk, leaf.BobProof]);
         (await OutcomeAsync(copy)).Should().Be(VerificationOutcome.Valid);
 
-        (await RevokeAsync(copy, revoker)).Should().BeFalse("nothing says whether that method may sign");
+        (await RevokeAsync(copy, revoker)).Should().Be(!keyFaults, "only a key that nobody can look up leaves the question open");
 
         foreach (var each in new[] { copy, leaf.AliceOnly, leaf.BobOnly })
             (await OutcomeAsync(each)).Should().Be(VerificationOutcome.Revoked);
-        Warnings.Should().ContainSingle().Which.Should().Contain("https://junk.example/key").And.NotContain(leaf.Alice).And.NotContain(leaf.Bob);
+        if (keyFaults)
+            Warnings.Should().ContainSingle().Which.Should().Contain("https://junk.example/key").And.NotContain(leaf.Alice).And.NotContain(leaf.Bob);
+        else
+            Warnings.Should().BeEmpty();
         (await RevokeAsync(leaf.Both(), revoker)).Should().BeTrue();
     }
 
@@ -859,25 +904,44 @@ public class UncheckedCoSignerRevocationTests
         (await RevokeAsync(With(leaf, leaf.Proof!.Primary), owner)).Should().BeTrue();
     }
 
+    [Theory(DisplayName = "A co-signer that the parent lists is recorded however much junk comes before it")]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ListedCoSignerPastTheLimit_IsRecorded(bool deep, bool expired)
+    {
+        var leaf = await CoSignedAsync(deep);
+        if (expired) await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        var junk = Enumerable.Range(0, 3 * Limit).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        var full = With(leaf.Capability, [leaf.AliceProof, .. junk, leaf.BobProof]);
+
+        (await RevokeAsync(full, leaf.Alice)).Should().BeFalse("nobody looked at all of the junk");
+
+        (await RecordAsync(full, leaf.Alice)).Should().NotBeNull();
+        (await RecordAsync(full, leaf.Bob)).Should().NotBeNull();
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+    }
+
     // Nothing fails here, but the search and the pass over the co-signers both stop before they reach Bob.
     [Fact(DisplayName = "An expired co-signer that the limit keeps from being checked withholds success")]
     public async Task ExpiredCoSignerThatTheLimitHides_WithholdsSuccess()
     {
         var leaf = await CoSignedAsync();
         await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
-        var junk = Enumerable.Range(0, 3 * Limit).Select(i =>
+        var forged = Enumerable.Range(0, 3 * Limit).Select(i =>
         {
-            var proof = Junk(leaf, $"did:web:junk-{i}.example");
-            proof.AdditionalProperties = new() { ["expires"] = JsonSerializer.SerializeToElement("2020-01-01T00:00:00Z") };
+            var proof = With(leaf.Capability, leaf.BobProof).Proof!.Primary;
+            proof.Created = $"2020-01-01T00:00:{i:00}Z";
             return proof;
         });
-        var full = With(leaf.Capability, [leaf.AliceProof, .. junk, leaf.BobProof]);
+        var full = With(leaf.Capability, [leaf.AliceProof, .. forged, leaf.BobProof]);
 
         (await RevokeAsync(full, leaf.Alice)).Should().BeFalse();
 
         (await RecordAsync(full, leaf.Alice)).Should().NotBeNull();
         (await RecordAsync(full, leaf.Bob)).Should().BeNull();
-        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue("without the junk, Bob's proof is checked");
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue("without the forged ones, Bob's proof is checked");
         (await RecordAsync(full, leaf.Bob)).Should().NotBeNull();
     }
 
