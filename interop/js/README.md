@@ -1,51 +1,72 @@
 # ZCAP-LD JS interop harness
 
-A Node.js harness built on the **real** [`@digitalbazaar/zcap`](https://github.com/digitalbazaar/zcap)
-v9 reference library. It generates and verifies ZCAP-LD **delegated
-capabilities** (capability **delegation** proofs only — *not* invocations) so we
-can prove cross-stack interop with the `zcap-dotnet` .NET implementation.
+Node.js scripts that sign and verify ZCAP-LD documents with the reference library
+[`@digitalbazaar/zcap`](https://github.com/digitalbazaar/zcap) 9.0.3. They cover capability **delegation** proofs and
+Data Integrity capability **invocation** proofs, all with `Ed25519Signature2020`. HTTP-signature invocations are not
+covered.
+
+[`../run-interop.sh`](../run-interop.sh) runs these scripts against the `zcap-dotnet` CLI in both directions.
+[`../README.md`](../README.md) lists what that run checks and what it leaves out.
 
 ## Files
 
-| File          | Purpose                                                                 |
-| ------------- | ----------------------------------------------------------------------- |
-| `lib.mjs`     | Shared helpers: deterministic did:key derivation, documentLoader, `verifyDelegation`. |
-| `gen.mjs`     | Generates a deterministic root + single-level delegated capability into `../vectors/`. |
-| `verify.mjs`  | `node verify.mjs <delegatedFile> <rootFile>` → prints `PASS`/`FAIL`, exit 0/1. |
+| File | Purpose |
+| --- | --- |
+| `lib.mjs` | Shared helpers: did:key from a seed, the document loader, `signInvocation`, `verifyInvocation` and `verifyDelegation`. |
+| `gen.mjs` | Writes a root and a capability delegated from it: `js-root.json`, `js-delegated.json`. |
+| `gen-multi.mjs` | Writes a root and a two-level delegation chain: `js-multi-root.json`, `js-multi-l1.json`, `js-multi-l2.json`. |
+| `verify.mjs` | Verifies a delegated capability: `node verify.mjs <delegatedFile> <rootFile>`. |
+| `invoke-gen.mjs` | Writes an invocation of a root (`js-invocation-root.json`, with the root in `js-invocation-root-zcap.json`) and of a delegated capability (`js-invocation-delegated.json`, with the root in `js-invocation-delegated-root.json`). |
+| `invoke-verify.mjs` | Verifies an invocation: `node invoke-verify.mjs <securedDocFile> <rootFile> [expectedAction] [expectedTarget]`. The defaults are `read` and `https://example.com/api/items`. |
+| `profile.mjs` | Checks target attenuation in both directions, and that .NET refuses caveats: `node profile.mjs <path to ZcapLd.Interop.dll>`. It calls the .NET CLI and works in a temporary directory that it deletes. |
+
+The three generators write into `../vectors/`, which Git ignores. The two verifiers print `PASS` and exit 0, or print
+`FAIL` with the error chain and exit 1.
 
 ## Setup
 
+Use Node.js 22, as `ci-interop` does. Run every command in this file from `interop/js`.
+
 ```bash
-npm install
+npm ci
 ```
 
-Node v23.7.0, npm 10.9.2. All dependency versions are pinned (exact) in
-`package.json`.
+`npm ci` installs exactly what `package-lock.json` pins. `run-interop.sh` runs it only when `node_modules` is missing,
+so run it yourself after the lockfile changes.
 
-## Self-test (proves the recipe)
+## Delegation
 
 ```bash
 npm run selftest
-# == node gen.mjs && node verify.mjs ../vectors/js-delegated.json ../vectors/js-root.json
 ```
 
-Expected output ends with:
+This runs `gen.mjs`, then `verify.mjs` on its output. The last line is `PASS`. `npm run gen` and `npm run verify` run
+the two halves separately.
 
-```
-PASS
-```
-
-Individually:
+For the two-level chain:
 
 ```bash
-node gen.mjs                                                  # writes ../vectors/js-root.json + js-delegated.json
-node verify.mjs ../vectors/js-delegated.json ../vectors/js-root.json   # -> PASS, exit 0
+node gen-multi.mjs
+node verify.mjs ../vectors/js-multi-l2.json ../vectors/js-multi-root.json   # PASS
 ```
 
-## Negative control (tamper → FAIL)
+`verify.mjs` checks the delegation proofs, not whether the capability can still be used. The reference library refuses
+an expired ancestor, but checks the expiry of the capability itself only when it is invoked. An expired one-level
+capability therefore still gives `PASS` here.
 
-Mutating any signed field (e.g. `allowedAction`) breaks the Ed25519 signature,
-so verification must `FAIL` with exit code 1:
+## Invocation
+
+```bash
+node invoke-gen.mjs
+node invoke-verify.mjs ../vectors/js-invocation-root.json ../vectors/js-invocation-root-zcap.json             # PASS
+node invoke-verify.mjs ../vectors/js-invocation-delegated.json ../vectors/js-invocation-delegated-root.json   # PASS
+```
+
+The second argument is always the root capability, not the signed invocation.
+
+## Negative control
+
+Changing a signed value, such as `allowedAction`, breaks the signature:
 
 ```bash
 node gen.mjs
@@ -53,7 +74,7 @@ node -e "const fs=require('node:fs');const d=JSON.parse(fs.readFileSync('../vect
 node verify.mjs /tmp/js-delegated-tampered.json ../vectors/js-root.json
 ```
 
-Expected output:
+The last command exits 1 and prints:
 
 ```
 FAIL
@@ -69,27 +90,57 @@ FAIL
 }
 ```
 
-## Cross-stack contract
+Check the message as well as the exit code, because a test can fail before it reaches the signature:
 
-`verify.mjs` accepts a delegated capability in exactly the JSON shape
-`zcap-dotnet` emits, given the matching root file:
+- Adding a property that the contexts do not define gives a JSON-LD `Safe mode validation error.`
+- Changing an invocation's `capabilityAction` gives `Did not verify any proofs` unless you also pass the changed action
+  as `expectedAction`. With it, the result is `Invalid signature.`
 
-- **Root** (`js-root.json`) — single-string `@context: "https://w3id.org/zcap/v1"`,
-  `id: urn:zcap:root:<encodeURIComponent(invocationTarget)>`, `controller`,
-  `invocationTarget`. Registered in the documentLoader by its `id`.
-- **Delegated** — `@context: ["https://w3id.org/zcap/v1",
-  "https://w3id.org/security/suites/ed25519-2020/v1"]`, `id` (`urn:uuid:…`),
-  `controller` (delegate did:key), `invocationTarget`, `allowedAction`,
-  `expires`, `parentCapability` (root id), and an `Ed25519Signature2020`
-  `proof` with `proofPurpose: capabilityDelegation`,
-  `verificationMethod: did:key:…#…` (the **root** controller key),
-  `capabilityChain: [rootId]`, and `proofValue: z…`.
+## Against zcap-dotnet
 
-Verification works purely from the JSON + did:key resolution — no
-digitalbazaar-internal key objects need be present. JSON key ordering inside the
-`proof` is irrelevant (JSON-LD canonicalizes before hashing), so the .NET
-emitter's field order verifies identically.
+The full run needs the .NET 10 SDK and `jq`:
 
-Keys are deterministic: root controller seed = 32×`0x01`, delegate seed =
-32×`0x02`. Matching keys across stacks is **not** required — each stack signs its
-own vectors with its own keys.
+```bash
+bash ../run-interop.sh
+```
+
+It exits 0, and its last line starts with `ALL <n> CHECKS PASSED`. The profile matrix reports its own line just before,
+`ALL <n> PROFILE CHECKS PASSED`. The run leaves the .NET documents in `../vectors/` as `dotnet-*.json`, so you can
+verify one alone:
+
+```bash
+node verify.mjs ../vectors/dotnet-delegated.json ../vectors/dotnet-root.json   # PASS
+```
+
+To run only the profile matrix, build the CLI first:
+
+```bash
+dotnet build ../ZcapLd.Interop -c Release
+node profile.mjs ../ZcapLd.Interop/bin/Release/net10.0/ZcapLd.Interop.dll
+```
+
+## Document shapes
+
+Both stacks write these shapes, and the verifiers here need only the JSON and the root file. The document loader serves
+the two contexts, the root by its `id`, and `did:key` documents. It refuses any other URL and never uses the network.
+
+- **Root**: `@context` is the string `https://w3id.org/zcap/v1`, and `id` is
+  `urn:zcap:root:<encodeURIComponent(invocationTarget)>`. The other fields are `controller` and `invocationTarget`. A
+  root has no proof.
+- **Delegated capability**: `@context` is `["https://w3id.org/zcap/v1",
+  "https://w3id.org/security/suites/ed25519-2020/v1"]`. The other fields are `id` (`urn:uuid:…`), `controller`,
+  `invocationTarget`, `allowedAction`, `expires`, `parentCapability` (the parent's `id`) and `proof`.
+  - The proof has `proofPurpose: capabilityDelegation`, and its `verificationMethod` is a key of the **parent's**
+    controller.
+  - `capabilityChain` is `[rootId]` at the first level and `[rootId, {level 1 capability}]` at the second.
+- **Invocation**: an application document with the same two contexts and a `capabilityInvocation` proof.
+  - `capability`, `capabilityAction` and `invocationTarget` are in the proof, not in the body. `capability` is the `id`
+    string for a root and the whole object for a delegated capability.
+  - The body needs a property that yields RDF, such as `type`. With only `@context` and `id`, signing throws a safe mode
+    error.
+
+The order of JSON keys does not matter, because RDFC-1.0 canonicalizes the document before it is hashed.
+
+The keys come from fixed seeds: 32 bytes of `0x01` for the root controller, `0x02` for its delegate and `0x03` for the
+second-level delegate. The .NET CLI uses different seeds. Capability ids, timestamps and signatures change on every run,
+and the generated capabilities expire after 20 or 30 days.
