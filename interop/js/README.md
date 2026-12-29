@@ -142,5 +142,15 @@ the two contexts, the root by its `id`, and `did:key` documents. It refuses any 
 The order of JSON keys does not matter, because RDFC-1.0 canonicalizes the document before it is hashed.
 
 The keys come from fixed seeds: 32 bytes of `0x01` for the root controller, `0x02` for its delegate and `0x03` for the
-second-level delegate. The .NET CLI uses different seeds. Capability ids, timestamps and signatures change on every run,
-and the generated capabilities expire after 20 or 30 days.
+second-level delegate. The .NET CLI uses different seeds.
+
+The rest of what the three generators write is partly fixed:
+
+- **Same on every run**: the root capability, whose `id` comes from its `invocationTarget`, and the `id` of the signed
+  application document in an invocation, `urn:uuid:00000000-0000-0000-0000-000000000001`.
+- **New on every run**: the `id` of each delegated capability, which is a random UUID, and so every signature that
+  covers it.
+- **Taken from the clock, to the second**: `created` and `expires`. Two runs of `invoke-gen.mjs` within one second write
+  an identical `js-invocation-root.json`, signature included.
+
+Only delegated capabilities expire: `js-multi-l2.json` after 20 days and the others after 30. A root has no `expires`.
