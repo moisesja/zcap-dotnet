@@ -233,6 +233,27 @@ public class StrictTimestampTests
         (await OutcomesAsync(capability, _holder)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
     }
 
+    [Fact]
+    public async Task EmptyCreated_CountsAsMissingOnADelegation()
+    {
+        var root = await RootAsync();
+        var capability = await DelegateAsync(root, _owner, _holder, InOneDay(), created: "");
+        capability.Proof!.Primary.Created.Should().BeEmpty("the signature covers the empty string");
+        var strict = Verifier(new VerificationPolicy { RequireDelegationProofCreated = true });
+
+        (await OutcomesAsync(capability, _holder)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
+        (await strict.VerifyCapabilityChainDetailedAsync(capability)).Outcome.Should().Be(VerificationOutcome.InvalidProofTime);
+        (await strict.VerifyCapabilityProofDetailedAsync(capability)).Outcome.Should().Be(VerificationOutcome.InvalidProofTime);
+
+        // An invocation must carry one.
+        (await EnvelopeAsync(capability, _holder, created: "")).Should().Be(VerificationOutcome.StaleProof);
+        (await DataIntegrityAsync(capability, _holder, created: "")).Should().Be(VerificationOutcome.StaleProof);
+
+        // Control: the policy accepts a delegation with a date.
+        (await strict.VerifyCapabilityChainDetailedAsync(await DelegateAsync(root, _owner, _holder, InOneDay())))
+            .Outcome.Should().Be(VerificationOutcome.Valid);
+    }
+
     // --- a proof's own expires (#176) ---
 
     [Theory]
@@ -307,7 +328,68 @@ public class StrictTimestampTests
         (await OutcomesAsync(child, _holder)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
     }
 
+    [Fact]
+    public async Task Issuance_RefusesADelegationWithoutADate()
+    {
+        var root = await RootAsync();
+        var undatedParent = await DelegateAsync(root, _owner, _middle, expires: null);
+        var keys = new CountingKeys(_did);
+        var signing = new SigningService(keys, keys);
+        var caps = new CapabilityService(signing);
+
+        foreach (var parent in new[] { root, undatedParent })
+            await FluentActions.Awaiting(() => caps.DelegateCapabilityAsync(parent, _holder, ["read"]))
+                .Should().ThrowAsync<CapabilityValidationException>().WithMessage("*no expires to inherit. Pass expires.");
+        await FluentActions.Awaiting(() => signing.SignCapabilityAsync(
+                Unsigned(root, _holder, expires: null), _owner, Proof.CapabilityDelegationPurpose, [root.Id]))
+            .Should().ThrowAsync<CapabilityValidationException>().WithMessage("A delegated capability needs an expires*");
+        (keys.Lookups, keys.Signatures).Should().Be((0, 0), "the refusal comes before any key is resolved or used");
+
+        // Control: the same call with a date signs a capability that verifies.
+        var dated = await caps.DelegateCapabilityAsync(root, _holder, ["read"], DateTime.UtcNow.AddDays(1));
+        keys.Signatures.Should().Be(1);
+        (await OutcomesAsync(dated, _holder)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
+
+        // A child without a date of its own inherits that one as it was written.
+        var child = await caps.DelegateCapabilityAsync(dated, _middle, ["read"]);
+        child.Expires.Should().Be(dated.Expires);
+        (await OutcomesAsync(child, _middle)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
+    }
+
+    [Fact]
+    public async Task Issuance_SignsACapabilityWithoutAParentAsBefore()
+    {
+        var capability = Unsigned(await RootAsync(), _holder, expires: null);
+        capability.ParentCapability = null;
+
+        (await _signing.SignCapabilityAsync(capability, _owner, Proof.CapabilityDelegationPurpose)).ProofValue.Should().NotBeEmpty();
+    }
+
     // --- fixture ---
+
+    private sealed class CountingKeys(InMemoryDidProvider inner) : IDidSigner, IDidResolver
+    {
+        public int Lookups { get; private set; }
+        public int Signatures { get; private set; }
+
+        public Task<ResolvedKey> ResolvePublicKeyAsync(string didOrVerificationMethod)
+        {
+            Lookups++;
+            return inner.ResolvePublicKeyAsync(didOrVerificationMethod);
+        }
+
+        public Task<string> GetVerificationMethodAsync(string did)
+        {
+            Lookups++;
+            return inner.GetVerificationMethodAsync(did);
+        }
+
+        public Task<SignatureResult> SignAsync(string did, byte[] data)
+        {
+            Signatures++;
+            return inner.SignAsync(did, data);
+        }
+    }
 
     private static string Stamp(DateTime utc, string format) => utc.ToString(format, CultureInfo.InvariantCulture);
     private static string Now() => ZcapTimestamps.Format(DateTime.UtcNow);

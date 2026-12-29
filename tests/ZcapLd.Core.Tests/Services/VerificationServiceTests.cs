@@ -1417,9 +1417,12 @@ public class VerificationServiceTests
         _didProvider.GenerateAndRegisterKeyPair("did:key:z6MkNoExpChild");
         var root = await CreateAndRegisterRootAsync(
             "did:key:z6MkNoExpRoot", "https://example.com/noexp", new[] { "read" });
+        // zcap refuses to issue one (#185), so sign it the way another stack would.
         var delegated = await _capabilityService.DelegateCapabilityAsync(
-            root, "did:key:z6MkNoExpChild", new[] { "read" });
-        delegated.ExpiresAt.Should().BeNull("test setup: the delegation carries no expiration");
+            root, "did:key:z6MkNoExpChild", new[] { "read" }, DateTime.UtcNow.AddDays(1));
+        delegated.Expires = null;
+        delegated.Proof = await RawProofSigner.SignCapabilityAsync(
+            _didProvider, delegated, "did:key:z6MkNoExpRoot", [root.Id]);
 
         // Rejected on the chain/invocation path (the delegated-`expires` MUST).
         (await _verificationService.VerifyCapabilityChainDetailedAsync(delegated, root)).Outcome

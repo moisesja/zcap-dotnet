@@ -120,7 +120,14 @@ public class ZcapTimestampsTests
     [InlineData("2099-12-31T23:60:00Z")]
     [InlineData("2099-12-31T00:00:00+14:01")]
     [InlineData("2099-12-31T00:00:00+13:60")]
+    // Leap seconds, one of them real. XSD has none.
+    [InlineData("2099-12-31T00:00:60Z")]
+    [InlineData("2099-12-31T00:00:61Z")]
     [InlineData("2016-12-31T23:59:60Z")]
+    [InlineData("2016-12-31T23:59:60")]
+    [InlineData("2016-12-31T23:59:60.5Z")]
+    [InlineData("2017-01-01T00:59:60+01:00")]
+    [InlineData("2016-12-31T23:59:61Z")]
     [InlineData("0001-01-01T00:00:00+14:00")]
     [InlineData("9999-12-31T23:59:59-14:00")]
     // XSD allows these; DateTime cannot hold the years, and the hour 24 has never been read.
@@ -135,6 +142,16 @@ public class ZcapTimestampsTests
         FluentActions.Invoking(() => ZcapTimestamps.Parse(value)).Should().Throw<FormatException>()
             .WithMessage("The timestamp must be an xsd:dateTime*");
     }
+
+    [Theory]
+    [InlineData("2016-12-31T23:59:59Z", true)]
+    [InlineData("2016-12-31T23:59:60Z", false)]
+    [InlineData("2016-12-31T23:59:60.5Z", false)]
+    [InlineData("2016-12-31T23:59:61Z", false)]
+    [InlineData("2099-12-31T00:00:99Z", false)]
+    public void TheForm_HasNoLeapSecond(string value, bool expected)
+        // Asked directly: where .NET refuses second 60 itself, a test of Parse passes without this rule.
+        => ZcapTimestamps.DateTimeShape().IsMatch(value).Should().Be(expected);
 
     [Fact]
     public void Parse_Null_ThrowsArgumentNullException()

@@ -227,8 +227,8 @@ embedded parent).
 > never writes but another stack may, is now enforced, and a null proof member is refused. A `created` or
 > `expires` must be an `xsd:dateTime` such as `2027-01-31T00:00:00Z`: a capability whose date has another form,
 > for example `2027-01-31` or `23:59:59`, is refused and must be re-delegated, and `ZcapTimestamps.Parse` throws
-> for such a value. zcap's own method signatures and proof bytes are unchanged, and other 6.x capabilities still
-> verify.
+> for such a value. Delegating from a root without an `expires` throws. zcap's own method signatures and proof
+> bytes are unchanged, and other 6.x capabilities still verify.
 
 ## Revocation Extensibility
 
@@ -390,6 +390,8 @@ var verifier = new VerificationService(resolver, revocations, nonces,
   - Does not include `proof`, `expires`, `parentCapability`
 - Delegated capability:
   - Contains `parentCapability`, `expires`, delegation `proof`
+  - Must expire: pass `expires` when you delegate from a root, which has none to inherit. A deeper delegation
+    inherits its parent's date if you pass none.
   - Supports attenuation (`allowedAction`, target narrowing, expiration)
 
 ## Project Layout

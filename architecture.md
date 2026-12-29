@@ -140,7 +140,7 @@ that routing and URL normalization agree with the authenticated target.
 ## Proof and chain flow
 
 1. Create a root and register it with a trusted root resolver, or pass it explicitly.
-2. Delegate a subset of actions with a bounded expiry and an optional narrower target.
+2. Delegate a subset of actions with a bounded expiry, which a delegation needs, and an optional narrower target.
 3. Build `[rootId]` for the first delegation or
    `[rootId, ...ancestorIds, {immediateParent}]` for deeper delegations.
 4. Sign with an authorized parent controller through `IDidSigner`.
@@ -286,7 +286,8 @@ contexts give them (#185): `yyyy-MM-ddTHH:mm:ss`, an optional fraction, and an o
 One without an offset is UTC. The form is checked before .NET parses the string, because .NET fills in a
 missing part from the current date: `23:59:59` would mean today at every check. XSD also has the year 0000,
 years without four digits, the hour 24 and instants outside the UTC years 0001 to 9999 once rounded to 100 ns,
-which .NET cannot read; they are refused.
+which .NET cannot read; they are refused. The form also limits seconds to 00 to 59, as XSD does, so the answer
+for a leap second never depends on what .NET supports on a host.
 
 A string that cannot be read is refused and never means "no limit". Only `created` on a delegation proof has
 exceptions: an empty string counts as missing, and the standalone path does not check an ancestor's.
@@ -294,9 +295,13 @@ exceptions: an empty string counts as missing, and the standalone path does not 
 A delegated capability whose `expires` is missing or unreadable is `MalformedCapability` on every verification
 path, for each link. The check is in `VerifySingleDelegationProofAsync`, which every path runs, because the
 later comparisons skip a null date. It is not in `CapabilityProfile`, which also runs before a revocation and
-would make the capability impossible to revoke. `SignCapabilityAsync` refuses an unreadable `expires` on the new
-capability, and `DelegateCapabilityAsync` on its direct parent too. Neither looks at the proofs' dates or further
-up the chain, so verify a parent from elsewhere before delegating from it.
+would make the capability impossible to revoke.
+
+Issuance follows the same rule. `DelegateCapabilityAsync` uses the `expires` it is given, or else the parent's
+string as written. If there is neither, or if the parent's cannot be read, it throws before it resolves a key.
+`SignCapabilityAsync` refuses a capability with a `parentCapability` whose `expires` is missing, and any
+capability whose `expires` cannot be read. Neither looks at the proofs' dates or further up the chain, so verify
+a parent from elsewhere before delegating from it.
 
 A proof may carry its own `expires`, which the signature covers and zcap never writes (#176). It is
 compared with the verifier's clock and without skew, as the capability's is, never with the

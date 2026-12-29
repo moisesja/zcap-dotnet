@@ -34,7 +34,8 @@ public interface ICapabilityService
     /// <param name="newController">The controller(s) of the new capability — a single DID
     /// (implicit from <see cref="string"/>) or several (implicit from <c>string[]</c>)</param>
     /// <param name="allowedActions">Actions to delegate (must be subset of parent)</param>
-    /// <param name="expires">Optional expiration time (must not exceed parent)</param>
+    /// <param name="expires">When the new capability expires (must not exceed parent). Null inherits the
+    /// parent's <c>expires</c> exactly as written. A root has none, so pass a value when delegating from one.</param>
     /// <param name="signerDid">Which of the parent's controllers signs the delegation.
     /// Defaults to the parent's first controller; must be one of the parent's controllers.</param>
     /// <param name="invocationTarget">Optional narrower target; defaults to the parent target.
@@ -44,8 +45,9 @@ public interface ICapabilityService
     /// it (<see cref="Caveat.IsAttenuationOf"/>); parent caveats not given here are inherited
     /// unchanged, so a child can never drop or widen one.</param>
     /// <returns>The delegated capability</returns>
-    /// <exception cref="Exceptions.CapabilityValidationException">The parent uses unsupported content, or its
-    /// <c>expires</c> is not an <c>xsd:dateTime</c> (#185).</exception>
+    /// <exception cref="Exceptions.CapabilityValidationException">The parent uses unsupported content, its
+    /// <c>expires</c> is not an <c>xsd:dateTime</c>, or neither <paramref name="expires"/> nor the parent gives a
+    /// date (#185).</exception>
     Task<Capability> DelegateCapabilityAsync(
         Capability parentCapability,
         ControllerSet newController,

@@ -124,6 +124,10 @@ public class CapabilityService : ICapabilityService
         if (parentCapability.Expires is not null && parentCapability.ExpiresAt is null)
             throw new CapabilityValidationException(
                 $"The parent capability's expires {ZcapTimestamps.RequirementMessage}.");
+        // Every verifier path refuses a delegation without a date, and a root has none to inherit (#185).
+        if (expires is null && parentCapability.Expires is null)
+            throw new CapabilityValidationException(
+                "A delegated capability must expire, and the parent capability has no expires to inherit. Pass expires.");
         var caveatEntries = CaveatJsonEncoder.Outside(() => BuildCaveats(parentCapability, caveats));
         if (!InvocationTargetPolicy.IsValid(target, parentCapability.InvocationTarget, allowAttenuation: true))
             throw new ArgumentException("Delegated target must match or narrow the parent target.", nameof(invocationTarget));
