@@ -13,13 +13,15 @@ public interface IVerificationService
     /// signature, that the signer is authorized by the embedded immediate parent's controller, that
     /// the proof-chain ancestry has not been revoked, that the child does not exceed the parent
     /// (attenuation), that the child has not expired, and that the delegation proof's <c>created</c>
-    /// is sound — not future-dated beyond the clock skew, nor present-but-unparseable (Issue #99). A
+    /// is sound — not future-dated beyond the clock skew, nor present-but-unparseable (Issue #99) — and
+    /// that the proof's own <c>expires</c>, if present, is parseable and has not passed (#176). A
     /// root capability is valid iff it carries no proof.
     /// <para>
     /// This is <b>not</b> a full authorization gate. Revocation records are scoped to the delegator that
     /// signed each capability (#158), so to check the ancestry's revocation this path verifies each
     /// embedded ancestor's delegation proof as a chain link (signature, parent-controller authorization,
-    /// attenuation, expiry) up to the resolved or explicit root before trusting its delegator, and a
+    /// attenuation, expiry of the capability and of the proof) up to the resolved or explicit root before
+    /// trusting its delegator, and a
     /// candidate whose ancestry cannot be authenticated fails closed; below the first level a root
     /// resolver or explicit root is therefore required. It does not apply the delegation-time
     /// (<c>created</c>, Issue #99), expiration-ceiling, required-<c>expires</c> or caveat-policy checks
@@ -191,9 +193,10 @@ public interface IVerificationService
     /// Authorization still requires a valid chain: a capability that is already expired,
     /// revoked, or has a revoked ancestor is already inert and cannot be explicitly re-revoked.
     /// This is by design; callers building audit trails must not expect a new record for it.
-    /// Revocation exempts expiration ceilings, delegation-created checks and missing delegated
-    /// expiration, but never unsupported vocabulary. Only null arguments throw; other failures
-    /// return false.
+    /// Revocation exempts expiration ceilings, delegation-created checks, a delegation proof's own
+    /// <c>expires</c> (#176) and missing delegated expiration, but never unsupported vocabulary. The
+    /// request's own proof is not exempt: it is refused past its freshness window or its own
+    /// <c>expires</c>. Only null arguments throw; other failures return false.
     /// </para>
     /// <para>
     /// Whether <paramref name="capability"/> names a root is decided by the configured
@@ -208,7 +211,8 @@ public interface IVerificationService
     /// chain; that is the scope every verifier looks a link up under. A forged copy of the id under
     /// another chain is signed by someone else and lands in that signer's scope, where no genuine chain
     /// looks. Only the chain the request presents is revoked; a capability that also verifies on another
-    /// chain is revoked there by presenting that chain.
+    /// chain is revoked there by presenting that chain. If the proofs name several chains, the first on which
+    /// the revoker may revoke is taken, even one whose proof is past its own <c>expires</c> (#176).
     /// </para>
     /// <para>
     /// Consequences of scoping: a capability co-signed by several co-controllers of its parent, presented

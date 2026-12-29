@@ -50,7 +50,10 @@ public enum VerificationOutcome
     /// <summary>The delegation chain exceeds the maximum permitted length.</summary>
     ChainTooLong,
 
-    /// <summary>The capability (or a link in its chain) is past its <c>expires</c> timestamp.</summary>
+    /// <summary>
+    /// The capability (or a link in its chain) is past its <c>expires</c> timestamp, or a delegation proof
+    /// is past its own (#176).
+    /// </summary>
     Expired,
 
     /// <summary>
@@ -70,18 +73,20 @@ public enum VerificationOutcome
     /// <summary>
     /// The invocation/revocation proof's <c>created</c> timestamp failed freshness (Issue #71): it is
     /// missing/unparseable, in the future beyond the allowed clock skew, or older than the replay
-    /// window. Bounds replay independently of nonce-store eviction.
+    /// window. Bounds replay independently of nonce-store eviction. Also returned when that proof's own
+    /// <c>expires</c> has passed or is unparseable (#176).
     /// </summary>
     StaleProof,
 
     /// <summary>
     /// A <b>delegation</b> proof's <c>created</c> timestamp is unacceptable (Issue #99): it is in the
     /// future beyond the allowed clock skew, present but unparseable, or — only when
-    /// <see cref="Services.VerificationPolicy.RequireDelegationProofCreated"/> is enabled — missing.
+    /// <see cref="Services.VerificationPolicy.RequireDelegationProofCreated"/> is enabled — missing. Also
+    /// returned when the delegation proof's own <c>expires</c> is present but unparseable (#176).
     /// Distinct from <see cref="StaleProof"/>: a delegation proof is <b>durable</b>, so there is
     /// deliberately <b>no</b> staleness lower-bound (a capability delegated months ago is legitimately
-    /// valid until it <c>expires</c>); and distinct from <see cref="Expired"/>, which is the past-expiry
-    /// MUST on the capability's own <c>expires</c>.
+    /// valid until it <c>expires</c>); and distinct from <see cref="Expired"/>, which means that the
+    /// <c>expires</c> of the capability, or of its delegation proof, has passed.
     /// </summary>
     InvalidProofTime,
 

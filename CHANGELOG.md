@@ -10,13 +10,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [7.0.0] - 2026-12-28
 
 Every dependency moves to its latest release, on NetCrypto 2.0.0 (#174). Proof bytes and wire forms are
-unchanged: 6.0.1 and 7.0.0 verify each other's delegations and invocations, so nothing needs re-delegating
-unless it names a did:key outside the base58btc form, or refers to its own id or nests authority terms in an
-extension member (see Security).
+unchanged: 6.0.1 and 7.0.0 verify each other's delegations and invocations. A capability needs re-delegating
+only in these cases (see Security):
+- It names a did:key outside the base58btc form.
+- It refers to its own id, or nests authority terms, in an extension member.
+- A delegation proof in its chain carries its own `expires` that has passed or is not a timestamp. zcap never
+  writes that member.
 
-This is a major release for three reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
-and NetDid, and NetCrypto 2.0.0 removes public types. A did:key spelling that 6.0.1 accepted is refused. And
-some nested objects that 6.0.1 accepted in a capability are refused.
+This is a major release for two reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
+and NetDid, and NetCrypto 2.0.0 removes public types. And some input that 6.0.1 accepted is refused: other
+did:key spellings, some nested objects in a capability, and proofs that are past their own `expires` or carry a
+null member.
 
 ### Security
 
@@ -77,6 +81,28 @@ some nested objects that 6.0.1 accepted in a capability are refused.
   To migrate, check the `controller` values of stored capabilities; verifying their chains does not find
   every affected grant. Rewrite each did:key that does not start with `did:key:z`, and re-delegate the
   capabilities issued by or to it.
+- **A proof's own `expires` is enforced (#176).** Data Integrity lets a signer limit a proof, separately from
+  the capability's `expires`. 6.0.1 covered that member with the signature but never read it, so a proof past
+  its date, or with a date such as `"garbage"`, still verified. It is now compared with the verifier's clock,
+  without skew, like the capability's own `expires`. zcap never writes the member, so this affects only proofs
+  from another stack or a custom signer:
+  - A delegation proof returns `Expired` when the date has passed and `InvalidProofTime` when it is not a
+    timestamp, at the leaf and for every ancestor.
+  - An invocation proof returns `StaleProof` for both, and a signed revocation request is refused. Both
+    invocation formats read the invocation's date before the first lookup and again just before the nonce store
+    is asked, so an invocation that has expired by then does not use up its nonce.
+  - A value that is not a JSON string is `MalformedCapability` for the whole capability, also in the proof of an
+    embedded ancestor. As with a null member below, such a copy cannot be revoked or delegated from; use one
+    without that proof.
+  - In a proof set only that proof fails; another valid one still authorizes. When verifying, a proof that has
+    expired when the chain search reaches it does not count toward the limit of 16 chains, so it cannot hide a
+    renewed one. Proofs that expire while the search is running can still count; a retry can then succeed.
+  - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
+- **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
+  `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
+  A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation
+  request that carries one is refused, and signing over a parent that carries one throws
+  `CapabilityValidationException`. To migrate, remove the member: the signature does not cover it.
 
 ### Changed
 

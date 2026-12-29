@@ -48,6 +48,9 @@ public class VerificationService : IVerificationService
     internal const int MaxChainCandidates = 16;
     private const string RootIdPrefix = "urn:zcap:root:";
     private const string ZcapV1Context = ZcapSuiteCatalog.ZcapContextUrl;
+    private const string StaleInvocationProofMessage =
+        "Invocation proof.created is missing, future-dated beyond clock skew, or older than the replay window, " +
+        "or the proof's own expires has passed or is unparseable.";
 
     /// <summary>
     /// Default window during which invocation nonces are tracked for replay protection. Also serves as
@@ -451,7 +454,8 @@ public class VerificationService : IVerificationService
         bool requireParentAuthorization,
         Capability? explicitRoot = null,
         bool applyCreatedCheck = true,
-        bool applyCaveatPolicy = true)
+        bool applyCaveatPolicy = true,
+        bool applyProofExpiry = true)
     {
         try
         {
@@ -465,6 +469,10 @@ public class VerificationService : IVerificationService
             // mirroring the #73 expiration-ceiling carve-out.
             if (applyCreatedCheck && CheckDelegationProofCreated(proof) is { } createdFailure)
                 return createdFailure;
+
+            // The proof's own `expires` (#176), at the same point and for the same reasons.
+            if (applyProofExpiry && CheckDelegationProofExpires(proof) is { } proofExpiryFailure)
+                return proofExpiryFailure;
 
             // Acquire the immediate parent. The chain-walk caller supplies it directly; the
             // standalone path derives it from the proof chain — an embedded last entry for a deeper
@@ -566,6 +574,10 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.Expired,
                     "Delegated capability has expired.");
             }
+
+            // The proof's own date may have passed too while the resolver was answering.
+            if (applyProofExpiry && CheckDelegationProofExpires(proof) is { } passedMeanwhile)
+                return passedMeanwhile;
 
             if (parentCapability != null &&
                 CheckCaveatAttenuation(capability, parentCapability, applyCaveatPolicy) is { } caveatFailure)
@@ -780,7 +792,7 @@ public class VerificationService : IVerificationService
             var createdUtc = GetFreshProofCreatedUtc(proof);
             if (createdUtc is null)
                 return VerificationResult.Fail(VerificationOutcome.StaleProof,
-                    "Invocation proof.created is missing, future-dated beyond clock skew, or older than the replay window.");
+                    StaleInvocationProofMessage);
 
             // 3. The invocation parameters live ONLY in the proof (Path A).
             var proofCapability = proof.Capability;
@@ -871,6 +883,11 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                     "Invoker is not authorized by the capability's controller for capabilityInvocation.");
 
+            // 10. Read the proof's own expires again: the lookups since step 2 may have been slow, and an
+            // invocation that has expired must not use up its nonce (#176).
+            if (CheckInvocationProofExpires(proof) is { } expiredMeanwhile)
+                return expiredMeanwhile;
+
             // 11. Replay protection keyed on the application document id (the spec's invocation id /
             // nonce), validated as a signed, normalized IRI before step 1a.
             if (await _nonceStore.TryMarkAsUsedAsync(nonce, DateTime.UtcNow.Add(_nonceWindow)))
@@ -936,6 +953,13 @@ public class VerificationService : IVerificationService
             // specific failure reason (revoked / attenuation / chain-too-long / …) unchanged.
             if ((CapabilityProfile.Validate(capability, caveats: _caveats) ?? CapabilityProfile.Validate(explicitRoot, caveats: _caveats)) is { } profileFailure)
                 return profileFailure;
+
+            // The proof's own expires, before any lookup, as for a Data Integrity invocation: one that has
+            // expired costs no resolver call (#176). Step 7 reads it again. Step 2 reports a wrong purpose.
+            if (invocation.Proof is { ProofPurpose: Proof.CapabilityInvocationPurpose } invocationProof &&
+                CheckInvocationProofExpires(invocationProof) is { } expired)
+                return expired;
+
             var (chainResult, chain) = await BuildAndVerifyChainAsync(capability, explicitRoot);
             if (chain is null)
                 return chainResult;
@@ -956,7 +980,7 @@ public class VerificationService : IVerificationService
             var invocationCreatedUtc = GetFreshProofCreatedUtc(invocation.Proof);
             if (invocationCreatedUtc is null)
                 return VerificationResult.Fail(VerificationOutcome.StaleProof,
-                    "Invocation proof.created is missing, future-dated beyond clock skew, or older than the replay window.");
+                    StaleInvocationProofMessage);
 
             // 2b. The invocation MUST reference the capability being verified, in the spec-defined
             // shape (Issue #51): a root invocation carries the root zcap id STRING; a delegated DI
@@ -1028,6 +1052,11 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.UnauthorizedController,
                     "Invoker is not authorized by the capability's controller for capabilityInvocation.");
 
+            // 7. Read the proof's own expires again: the lookups above may have been slow, and an invocation
+            // that has expired must not use up its nonce (#176).
+            if (CheckInvocationProofExpires(invocation.Proof) is { } expiredMeanwhile)
+                return expiredMeanwhile;
+
             // 8. Replay protection: reject if this invocation nonce has been seen before
             var nonceExpiry = DateTime.UtcNow.Add(_nonceWindow);
             if (await _nonceStore.TryMarkAsUsedAsync(invocation.Id, nonceExpiry))
@@ -1058,7 +1087,8 @@ public class VerificationService : IVerificationService
     /// present and parseable, not future-dated beyond <see cref="_freshnessClockSkew"/>, and no older than
     /// <see cref="_nonceWindow"/>. Reusing the nonce window as the staleness bound gives the invariant
     /// "anything still evictable from the nonce store is already too stale to pass freshness," so replay is
-    /// bounded even after the nonce entry evicts (or when replay protection is the no-op opt-out). Returns
+    /// bounded even after the nonce entry evicts (or when replay protection is the no-op opt-out). The
+    /// proof's own <c>expires</c>, when present, must be parseable and not have passed (#176). Returns
     /// the parsed UTC instant on success; <c>null</c> means the caller must fail closed.
     /// </summary>
     private DateTime? GetFreshProofCreatedUtc(Proof proof)
@@ -1072,9 +1102,64 @@ public class VerificationService : IVerificationService
             return null; // future-dated beyond clock skew
         if (nowUtc - createdAt.Value > _nonceWindow)
             return null; // older than the replay window
+        if (ReadProofExpiry(proof) is ProofExpiry.Passed or ProofExpiry.Malformed)
+            return null; // the signer limited this proof to an earlier time
 
         return createdAt;
     }
+
+    /// <summary>What a proof's own <c>expires</c> says at the verifier's current time.</summary>
+    private enum ProofExpiry { NotPassed, Passed, Malformed }
+
+    /// <summary>
+    /// Reads the proof's own <c>expires</c> (#176), which is signed extension data and separate from the
+    /// capability's. It is compared as the capability's is: with the verifier's clock and without skew.
+    /// Never with the invocation's <c>created</c>, which the invoker chooses and could backdate to revive
+    /// an expired delegation.
+    /// </summary>
+    private static ProofExpiry ReadProofExpiry(Proof proof)
+    {
+        if (proof.AdditionalProperties is not { } extra || !extra.TryGetValue(Proof.ExpiresField, out var value))
+            return ProofExpiry.NotPassed;
+        string? text;
+        try
+        {
+            text = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+        }
+        catch (InvalidOperationException)
+        {
+            // Not valid UTF-8 or UTF-16. The chain search reads this too, so a junk proof must not make it throw.
+            text = null;
+        }
+
+        if (ZcapTimestamps.ParseOrNull(text) is not { } expiresAt)
+            return ProofExpiry.Malformed;
+        return expiresAt < DateTime.UtcNow ? ProofExpiry.Passed : ProofExpiry.NotPassed;
+    }
+
+    /// <summary>
+    /// <see cref="VerificationOutcome.StaleProof"/> for an invocation proof whose own <c>expires</c> has passed
+    /// or is not a timestamp, else null (#176). Both invocation formats read it before the first lookup and
+    /// again just before the nonce is used.
+    /// </summary>
+    private static VerificationResult? CheckInvocationProofExpires(Proof proof)
+        => ReadProofExpiry(proof) == ProofExpiry.NotPassed
+            ? null
+            : VerificationResult.Fail(VerificationOutcome.StaleProof, StaleInvocationProofMessage);
+
+    /// <summary>
+    /// The failure of a delegation proof whose own <c>expires</c> has passed
+    /// (<see cref="VerificationOutcome.Expired"/>) or is not a timestamp
+    /// (<see cref="VerificationOutcome.InvalidProofTime"/>, as for <c>created</c>), else null (#176).
+    /// </summary>
+    private static VerificationResult? CheckDelegationProofExpires(Proof proof) => ReadProofExpiry(proof) switch
+    {
+        ProofExpiry.Passed => VerificationResult.Fail(VerificationOutcome.Expired,
+            "Delegation proof has expired: its own expires has passed."),
+        ProofExpiry.Malformed => VerificationResult.Fail(VerificationOutcome.InvalidProofTime,
+            "Delegation proof expires timestamp is unparseable."),
+        _ => null,
+    };
 
     /// <summary>
     /// Validates a <b>delegation</b> proof's <c>created</c> timestamp (Issue #99). Unlike
@@ -1285,6 +1370,10 @@ public class VerificationService : IVerificationService
     /// <c>created</c> must stay revocable.
     /// </para>
     /// <para>
+    /// <paramref name="applyProofExpiry"/> gates the per-link check of the delegation proof's own
+    /// <c>expires</c> (#176), which the revocation-authorization path skips for that reason too.
+    /// </para>
+    /// <para>
     /// <paramref name="applyCaveatPolicy"/> gates caveat policy (<see cref="Caveat.Validate"/> and
     /// <see cref="Caveat.IsAttenuationOf"/>); the revocation path passes <see langword="false"/> and
     /// keeps only caveat integrity, which signature verification needs (#157).
@@ -1293,7 +1382,7 @@ public class VerificationService : IVerificationService
     private async Task<VerificationResult> VerifyBuiltChainAsync(
         List<Capability> chain, IReadOnlyList<Proof?> linkProofs, ChainSearch search,
         bool applyExpirationCeiling = true, bool applyCreatedCheck = true, bool requireDelegatedExpires = true,
-        bool applyCaveatPolicy = true)
+        bool applyCaveatPolicy = true, bool applyProofExpiry = true)
     {
         try
         {
@@ -1369,7 +1458,8 @@ public class VerificationService : IVerificationService
                     {
                         linkResult = await VerifySingleDelegationProofAsync(
                             child, linkProof, parent, requireParentAuthorization: true,
-                            applyCreatedCheck: applyCreatedCheck, applyCaveatPolicy: applyCaveatPolicy);
+                            applyCreatedCheck: applyCreatedCheck, applyCaveatPolicy: applyCaveatPolicy,
+                            applyProofExpiry: applyProofExpiry);
                         // A failed key lookup says nothing about the link, so another candidate that shares it
                         // asks again (#179). Each candidate stops at its first fault, so MaxChainCandidates bounds
                         // the lookups. A later fault is memoized: asking again would repeat the signature check.
@@ -1440,6 +1530,13 @@ public class VerificationService : IVerificationService
                 return VerificationResult.Fail(VerificationOutcome.MalformedCapability,
                     "Root capability MUST NOT include a delegation proof.");
 
+            // A later link's resolver may have been slow, and unlike the capabilities' own dates, which attenuation
+            // orders, an earlier proof's `expires` may be the first to pass (#176).
+            if (applyProofExpiry &&
+                linkProofs.Select(proof => proof is null ? null : CheckDelegationProofExpires(proof))
+                    .FirstOrDefault(failure => failure is not null) is { } passedMeanwhile)
+                return passedMeanwhile;
+
             // 5. Revocation for every link in one store read (#158): the root in the root scope and each
             // delegated link under the delegator of the proof that just verified it, the scope the signed
             // revocation path records in. An unscoped (legacy or operator) record for any id in the chain
@@ -1481,10 +1578,12 @@ public class VerificationService : IVerificationService
     /// <summary>
     /// One root→leaf chain that a capability's proofs name, with the delegation proof of each link whose
     /// <c>capabilityChain</c> resolved that link's parent (<see langword="null"/> for the root), or the
-    /// reason the chain could not be built.
+    /// reason the chain could not be built, or the failure of a link whose proofs are all past their own
+    /// <c>expires</c> (#176).
     /// </summary>
     private sealed record ChainCandidate(
-        List<Capability> Chain, Proof?[] LinkProofs, CapabilityValidationException? BuildFailure);
+        List<Capability> Chain, Proof?[] LinkProofs, CapabilityValidationException? BuildFailure,
+        VerificationResult? Lapsed = null);
 
     /// <summary>
     /// Work shared by the candidates of one chain search. Candidates usually share their links (the
@@ -1522,6 +1621,8 @@ public class VerificationService : IVerificationService
     /// them. Returns the first chain that verifies. Otherwise a chain found revoked decides, then a fault,
     /// since a retry may succeed (#179), then the limit or the last candidate's failure, so neither a failed
     /// key lookup nor the order of the proofs hides a revocation, even if a chain beyond the limit might verify.
+    /// A link whose proofs are all past their own <c>expires</c> is no candidate; it is reported if nothing else
+    /// was tried (#176).
     /// A root resolver that throws while a chain is built still ends the search, unless it throws a
     /// <see cref="CapabilityValidationException"/>, which fails that candidate only.
     /// When the last candidate could not be built its exception is
@@ -1531,17 +1632,27 @@ public class VerificationService : IVerificationService
     private async Task<(VerificationResult Result, List<Capability>? Chain)> BuildAndVerifyChainAsync(
         Capability capability, Capability? explicitRoot, bool applyExpirationCeiling = true,
         bool applyCreatedCheck = true, bool requireDelegatedExpires = true, bool applyCaveatPolicy = true,
+        bool applyProofExpiry = true,
         Func<List<Capability>, IReadOnlyList<Proof?>, ChainSearch, Task<bool>>? accept = null)
     {
         VerificationResult? lastResult = null;
+        VerificationResult? lapsed = null;
         CapabilityValidationException? lastFailure = null;
         VerificationResult? revoked = null;
         VerificationResult? fault = null;
         var examined = 0;
         var search = new ChainSearch();
         await foreach (var candidate in ExtendChainAsync(
-                           capability, [], [], expectedRootId: null, requiredChainIds: null, explicitRoot, search))
+                           capability, [], [], expectedRootId: null, requiredChainIds: null, explicitRoot, search,
+                           applyProofExpiry))
         {
+            // Not a chain to verify, so it does not count toward the limit (#176).
+            if (candidate.Lapsed is not null)
+            {
+                lapsed = candidate.Lapsed;
+                continue;
+            }
+
             if (++examined > MaxChainCandidates)
                 return (revoked ?? fault ?? VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
                     $"None of the first {MaxChainCandidates} chains named by the capability's delegation proofs verified."), null);
@@ -1554,7 +1665,7 @@ public class VerificationService : IVerificationService
 
             var result = await VerifyBuiltChainAsync(
                 candidate.Chain, candidate.LinkProofs, search, applyExpirationCeiling, applyCreatedCheck,
-                requireDelegatedExpires, applyCaveatPolicy);
+                requireDelegatedExpires, applyCaveatPolicy, applyProofExpiry);
             if (result.IsValid && (accept is null || await accept(candidate.Chain, candidate.LinkProofs, search)))
                 return (result, candidate.Chain);
             if (result.Outcome == VerificationOutcome.Revoked)
@@ -1570,7 +1681,7 @@ public class VerificationService : IVerificationService
             return (decisive, null);
         if (lastFailure is not null)
             ExceptionDispatchInfo.Throw(lastFailure);
-        return (lastResult ?? VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
+        return (lastResult ?? lapsed ?? VerificationResult.Fail(VerificationOutcome.InvalidDelegation,
             "No delegation chain could be built."), null);
     }
 
@@ -1591,9 +1702,12 @@ public class VerificationService : IVerificationService
     /// <param name="expectedRootId">The root id the walk has committed to, once known.</param>
     /// <param name="explicitRoot">A root supplied by the caller, preferred over the resolver.</param>
     /// <param name="search">Work shared by the candidates of this search.</param>
+    /// <param name="applyProofExpiry">Whether the candidates' delegation proofs must be within their own
+    /// <c>expires</c> (#176), so that one past it need not be followed.</param>
     private async IAsyncEnumerable<ChainCandidate> ExtendChainAsync(
         Capability current, ImmutableList<Capability> below, ImmutableList<Proof?> belowProofs,
-        string? expectedRootId, string[]? requiredChainIds, Capability? explicitRoot, ChainSearch search)
+        string? expectedRootId, string[]? requiredChainIds, Capability? explicitRoot, ChainSearch search,
+        bool applyProofExpiry)
     {
         static ChainCandidate Failed(CapabilityValidationException failure) => new([], [], failure);
         static ChainCandidate Complete(ImmutableList<Capability> leafFirst, ImmutableList<Proof?> proofs)
@@ -1670,6 +1784,30 @@ public class VerificationService : IVerificationService
             yield break;
         }
 
+        // A proof whose own `expires` has passed or is malformed cannot verify, so it is not followed and does not
+        // use up the candidate limit, here or above a link that has one that can (#176). This needs no resolver or
+        // signature work, and the profile check has bounded the number of proofs.
+        if (applyProofExpiry)
+        {
+            VerificationResult? lapsed = null;
+            List<Proof> live = [];
+            foreach (var proof in proofs)
+            {
+                if (CheckDelegationProofExpires(proof) is { } failure)
+                    lapsed = failure;
+                else
+                    live.Add(proof);
+            }
+
+            if (live.Count == 0)
+            {
+                yield return new ChainCandidate([], [], null, lapsed);
+                yield break;
+            }
+
+            proofs = live;
+        }
+
         foreach (var proof in proofs)
         {
             var rawChain = proof.CapabilityChain!;
@@ -1711,7 +1849,8 @@ public class VerificationService : IVerificationService
                 ? null
                 : rawChain[..^1].Select(entry => TryExtractStringValue(entry) ?? string.Empty).ToArray();
             await foreach (var candidate in ExtendChainAsync(
-                               parent!, path, belowProofs.Add(proof), chainRootId, parentChainIds, explicitRoot, search))
+                               parent!, path, belowProofs.Add(proof), chainRootId, parentChainIds, explicitRoot, search,
+                               applyProofExpiry))
                 yield return candidate;
         }
     }
@@ -1735,12 +1874,19 @@ public class VerificationService : IVerificationService
     {
         var parentId = current.ParentCapability!;
 
-        // Every id the chain names is a revocation key; only the normalized form is signed.
-        if (rawChain.Any(entry => !CanonicalIri.IsCanonical(ExtractCapabilityId(entry))))
+        // Every id the chain names is a revocation key; only the normalized form is signed. The check canonicalizes
+        // each id, so the chain search leaves the ancestors' to ExtendChainAsync: a chain is complete only when every
+        // id listed here equals that of a link it has visited and checked. Otherwise links that have lapsed, which do
+        // not count toward the limit, could buy one canonicalization per listed id (#176).
+        void RequireCanonicalIds()
         {
-            throw new CapabilityValidationException(
-                $"Every capabilityChain id {CanonicalIri.RequirementMessage}.");
+            if (rawChain.Any(entry => !CanonicalIri.IsCanonical(ExtractCapabilityId(entry))))
+                throw new CapabilityValidationException(
+                    $"Every capabilityChain id {CanonicalIri.RequirementMessage}.");
         }
+
+        if (search is null)
+            RequireCanonicalIds();
 
         // First-level delegation: the parent IS the root, referenced by id only -> chain is EXACTLY [rootId].
         if (string.Equals(parentId, chainRootId, StringComparison.Ordinal))
@@ -1751,6 +1897,7 @@ public class VerificationService : IVerificationService
                     "First-level delegation capabilityChain MUST be exactly [rootCapabilityId] (root referenced by id only).");
             }
 
+            RequireCanonicalIds(); // the root's id, before the resolver is asked for it
             if (search is null)
                 return await ResolveRootCapabilityAsync(chainRootId, explicitRoot);
             if (!search.Roots.TryGetValue(chainRootId, out var root))
@@ -2493,6 +2640,8 @@ public class VerificationService : IVerificationService
                 !RevocationScope.TryForDelegationProof(parentProof, out var parentScope))
                 continue;
 
+            // The proof's own expires applies here, unlike `created` (#176): otherwise a co-signer's expired
+            // proof would offer an unrevoked route around a revocation recorded under the other co-signer.
             var verified = await VerifySingleDelegationProofAsync(
                 parent, parentProof, parentCapabilityOverride: null, requireParentAuthorization: true,
                 explicitRoot, applyCreatedCheck: false, applyCaveatPolicy: false);
@@ -2585,8 +2734,9 @@ public class VerificationService : IVerificationService
     /// <remarks>
     /// Fail-closed: structural, signature, authorization, replay or infrastructure failures
     /// return false. Unsupported vocabulary caveats are rejected in all capability representations.
-    /// Authorization requires a valid chain, with expiration-ceiling and delegation-created
-    /// policy exceptions. Already-expired capabilities or chains with a revoked ancestor are
+    /// Authorization requires a valid chain, with expiration-ceiling, delegation-created and
+    /// delegation-proof-expiry exceptions. The request's own proof gets none: past its <c>created</c>
+    /// window or its own <c>expires</c> it is refused. Already-expired capabilities or chains with a revoked ancestor are
     /// already inert and cannot be explicitly re-revoked; by design, audit callers must not expect
     /// a new record for them. Unsupported vocabulary is never exempted.
     /// The recorded RevokedBy is the authenticated verification method's bare DID. Replay keys
@@ -2635,7 +2785,8 @@ public class VerificationService : IVerificationService
             if (proof is null || proof.ProofPurpose != Proof.CapabilityRevocationPurpose)
                 return false;
             // Freshness (Issue #71): same created-window gate as the invocation path, so a captured
-            // signed revocation cannot be replayed after its nonce entry evicts.
+            // signed revocation cannot be replayed after its nonce entry evicts. The request's own
+            // `expires` is enforced too (#176): only the revoker can have set it, and can sign again.
             if (GetFreshProofCreatedUtc(proof) is null)
                 return false;
             if (signedRevocation.CapabilityAction != Invocation.RevokeAction)
@@ -2787,10 +2938,11 @@ public class VerificationService : IVerificationService
             // authorize themselves to revoke a legitimate capability.
             //
             // Do NOT apply the opt-in 3-month expiration ceiling (Issue #73), the delegation-proof
-            // `created` soundness check (Issue #99), nor the delegated-`expires` MUST here: revocation
-            // must stay possible for a long-lived, malformed-`created`, or non-expiring delegation —
-            // refusing to authorize its removal would be exactly backwards. All three are constraints on
-            // accepting/invoking a zcap, not on revoking one.
+            // `created` soundness check (Issue #99), the delegation proof's own `expires` (#176), nor the
+            // delegated-`expires` MUST here: revocation must stay possible for a long-lived,
+            // malformed-`created`, expired-proof or non-expiring delegation — refusing to authorize its
+            // removal would be exactly backwards. All four are constraints on accepting/invoking a zcap,
+            // not on revoking one.
             // Caveat policy (Validate, IsAttenuationOf) is skipped for the same reason; caveat integrity
             // (registered types, declared parameters, signed context) is still required (#157).
             //
@@ -2807,7 +2959,7 @@ public class VerificationService : IVerificationService
             RevocationGrant? grant = null;
             var (result, _) = await BuildAndVerifyChainAsync(
                 capability, explicitRoot, applyExpirationCeiling: false, applyCreatedCheck: false,
-                requireDelegatedExpires: false, applyCaveatPolicy: false,
+                requireDelegatedExpires: false, applyCaveatPolicy: false, applyProofExpiry: false,
                 accept: async (chain, linkProofs, search) =>
                 {
                     foreach (var link in chain)
@@ -2847,7 +2999,9 @@ public class VerificationService : IVerificationService
     /// root; otherwise the delegator of the proof the walk verified the leaf with, plus the delegator of
     /// every other delegation proof on the leaf that names the same chain and also verifies against the
     /// same parent. Recording the co-signers keeps a proof set from failing open: with a single record,
-    /// a holder could drop the recorded signer's proof and present the leaf under a co-signer's.
+    /// a holder could drop the recorded signer's proof and present the leaf under a co-signer's. A
+    /// co-signer whose proof has expired is recorded too (#176): a verifier with a slower clock, or a 6.x
+    /// one sharing the store, still accepts that proof.
     /// </summary>
     private async Task<RevocationGrant> GrantForAsync(List<Capability> chain, IReadOnlyList<Proof?> linkProofs)
     {
@@ -2872,7 +3026,7 @@ public class VerificationService : IVerificationService
 
             var verified = await VerifySingleDelegationProofAsync(
                 leaf, proof, parent, requireParentAuthorization: true,
-                applyCreatedCheck: false, applyCaveatPolicy: false);
+                applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false);
             if (verified.IsValid)
                 scopes.Add(scope);
             else if (verified.Fault is OperationCanceledException)

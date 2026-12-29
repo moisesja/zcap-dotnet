@@ -39,6 +39,13 @@ internal static class CapabilityProfile
     internal const string OwnIdMentionMessage =
         "A new capability may not name its own id in an extension member: a holder could move signed terms, such as " +
         "allowedAction, under that reference.";
+    internal const string NullProofMemberMessage =
+        "A proof member is null. Null makes no RDF statement, so the member is not signed; remove it.";
+
+    // The members the typed Proof reads. The metadata also lists [JsonIgnore] properties, which have no setter.
+    internal static readonly HashSet<string> ModeledProofMembers = ZcapJsonOptions.TypeInfo<Proof>().Properties
+        .Where(property => property.Set is not null && !property.IsExtensionData)
+        .Select(property => property.Name).ToHashSet(StringComparer.Ordinal);
 
     // Expanded and prefixed forms of the zcap/v1 caveat term are never accepted: only the compact
     // key at capability level, checked against registered types, can carry a caveat.
@@ -175,6 +182,9 @@ internal static class CapabilityProfile
 
             foreach (var member in value.EnumerateObject())
             {
+                // The typed Proof reads a null member that it models as absent, so it is no extension here either.
+                if (member.Value.ValueKind == JsonValueKind.Null && ModeledProofMembers.Contains(member.Name))
+                    continue;
                 if (member.Name == "capabilityChain" && member.Value.ValueKind == JsonValueKind.Array)
                 {
                     if (!member.Value.EnumerateArray().All(entry => Check(entry, depth + 1, capabilityLevel: true)))
@@ -199,11 +209,18 @@ internal static class CapabilityProfile
         // refused (#159 review). A revocation's metadata is a JSON literal under the revocation context: its member
         // names are data, not JSON-LD keys, but its values count towards the inspection limits. A capability may not
         // use that context, so in a delegation proof the member is an undefined term and DataProofs refuses the proof.
+        // A null member makes no RDF statement, so a holder could add one to a signed proof (#176). A null inside the
+        // metadata is data like its other values: it is part of the signed literal, and the revocation path refuses
+        // every metadata value that is not a string.
+        // The verifier reads a proof's own expires, so a wrong JSON type refuses the capability in both forms. A string
+        // that is not a date, or has passed, fails that proof only (#176).
         bool CheckProofMember(string name, JsonElement value, int depth) => name switch
         {
             "@context" => Fail(Malformed(ProofContextMessage)),
             Proof.RevocationMetadataField => value.ValueKind == JsonValueKind.Object && CheckLiteral(value, depth + 1),
-            _ => CheckProperty(name, value, depth),
+            _ => CheckProperty(name, value, depth) &&
+                 (value.ValueKind != JsonValueKind.Null || Fail(Malformed(NullProofMemberMessage))) &&
+                 (name != Proof.ExpiresField || value.ValueKind == JsonValueKind.String || Fail(Malformed(ProofMemberTypeMessage))),
         };
 
         // A JSON literal: only the inspection limits apply.

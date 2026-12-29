@@ -40,6 +40,13 @@ public class Proof
     internal const string RevocationMetadataField = "revocationMetadata";
 
     /// <summary>
+    /// Signed proof extension key (in <see cref="AdditionalProperties"/>) carrying the proof's own
+    /// expiration, which the verifier enforces (#176). Kept as extension data: a typed member would read
+    /// <c>null</c> as absent, and the profile refuses null.
+    /// </summary>
+    internal const string ExpiresField = "expires";
+
+    /// <summary>
     /// The signature type (e.g., "Ed25519Signature2020")
     /// </summary>
     [JsonPropertyName("type")]
