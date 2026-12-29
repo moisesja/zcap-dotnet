@@ -463,15 +463,15 @@ it recorded and does not consume the nonce when:
 - a proof names a chain that this verifier refuses to read, and its signature verifies or its key
   cannot be looked up. RDFC signs statements, not their spelling, so a holder can write a genuine
   proof in a form that is refused (the root reference as an object, an embedded parent without its
-  own `@context`, a value as an array of one) and keep the original. The signature is checked for at
-  most 16 of these proofs; the others count as not checked. One that does not verify counts as junk,
-  even if it is a genuine proof with a member that no context defines: the copy then says no more
-  about that signer than one from which the proof was removed.
+  own `@context`, a value as an array of one) and keep the original. The signature is checked for the
+  proofs of this kind that the walks reached. One that does not verify counts as junk, even if it is a
+  genuine proof with a member added that no context defines: the copy then says no more about that
+  signer than one from which the proof was removed.
 
 Two spellings need no such rule, because a revocation reads them the way they were signed: a
 delegation purpose written as an IRI, and a null in a `capabilityChain` or an `allowedAction`, which
-RDFC drops. Verification refuses the chain in both cases, and a null among the parent's actions looks
-like an action that the parent may not grant, which is otherwise a final answer.
+RDFC drops. Verification passes over the first and refuses the others. To attenuation, a null among
+the parent's actions looks like an action that the grandparent does not allow.
 
 A proof that can never verify does not count, or a junk proof whose host never answers would keep
 a revocation from succeeding. So a revocation asks the controllers of the parent, which is

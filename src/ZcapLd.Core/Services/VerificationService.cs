@@ -1665,7 +1665,7 @@ public class VerificationService : IVerificationService
         /// leaf's proof is revoked in, with the fault to report. Only a record in that scope settles the entry. A
         /// refusal on another chain does not: it was judged against another parent.
         /// </summary>
-        public Dictionary<RevocationScope, VerificationResult> Unchecked { get; } = [];
+        public Dictionary<RevocationScope, VerificationResult> Unchecked { get; init; } = [];
 
         /// <summary>The scopes of the chains that verify, or may do so later, but are not the revoker's to revoke.</summary>
         public HashSet<RevocationScope> OutOfReach { get; } = [];
@@ -1674,7 +1674,7 @@ public class VerificationService : IVerificationService
         /// The leaf's proofs that name a chain written in a form this verifier refuses to read, and what it refused.
         /// RDFC signs statements, not their spelling, so the same proof may verify in another copy.
         /// </summary>
-        public Dictionary<Proof, CapabilityValidationException> Unread { get; } = new(ReferenceEqualityComparer.Instance);
+        public Dictionary<Proof, CapabilityValidationException> Unread { get; init; } = new(ReferenceEqualityComparer.Instance);
 
         public void MarkUnchecked(Proof? leafProof, VerificationResult fault)
         {
@@ -3200,19 +3200,18 @@ public class VerificationService : IVerificationService
             var live = new ChainSearch { Controllers = new() };
             await RecordChainsAsync(live, applyProofExpiry: true);
             var all = live;
+            var (faults, unread) = (live.Unchecked, live.Unread); // of both walks
             if (live.HasExpiredProof)
             {
-                all = new ChainSearch { Controllers = live.Controllers };
+                all = new ChainSearch { Controllers = live.Controllers, Unchecked = faults, Unread = unread };
                 await RecordChainsAsync(all, applyProofExpiry: false);
             }
 
-            if (firstGranted is { } granted && (live.Cut || all.Cut || live.Unread.Count + all.Unread.Count > 0 ||
-                                                live.Unchecked.Count + all.Unchecked.Count > 0))
+            if (firstGranted is { } granted && (live.Cut || all.Cut || faults.Count > 0 || unread.Count > 0))
                 await RecordCoSignersAsync(granted.Chain, granted.LeafProof);
             if (grants.Count > 0)
                 await CheckUnreadAsync();
 
-            var faults = live.Unchecked.Concat(all.Unchecked).ToList();
             if (grants.Count == 0)
             {
                 // A fault without its exception was logged where it happened.
@@ -3343,8 +3342,7 @@ public class VerificationService : IVerificationService
 
                     if (link.Outcome == VerificationOutcome.CouldNotVerify)
                         all.MarkUnchecked(proof, link);
-                    live.Unread.Remove(proof);
-                    all.Unread.Remove(proof);
+                    unread.Remove(proof);
                     if (!isKnown && ++failures == MaxChainCandidates)
                         return;
                 }
@@ -3356,30 +3354,22 @@ public class VerificationService : IVerificationService
             // proof out, which no revocation can see either.
             async Task CheckUnreadAsync()
             {
-                var checks = 0;
-                foreach (var (proof, failure) in live.Unread.Concat(all.Unread).DistinctBy(entry => entry.Key))
+                foreach (var (proof, failure) in unread)
                 {
-                    if (!RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope) ||
-                        live.Unchecked.ContainsKey(scope) || all.Unchecked.ContainsKey(scope))
+                    if (!RevocationScope.TryForDelegationProof(proof, out var scope) || IsGranted(scope) || faults.ContainsKey(scope))
                         continue;
 
-                    var fault = new VerificationResult
-                    {
-                        Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure
-                    };
-                    if (++checks <= MaxChainCandidates)
-                    {
-                        var signature = await VerifySingleDelegationProofAsync(
-                            capability, proof, parentCapabilityOverride: null, requireParentAuthorization: false,
-                            applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
-                            signatureOnly: true);
-                        if (signature.Outcome == VerificationOutcome.CouldNotVerify)
-                            fault = signature;
-                        else if (!signature.IsValid)
-                            continue;
-                    }
-
-                    all.MarkUnchecked(scope, fault);
+                    var signature = await VerifySingleDelegationProofAsync(
+                        capability, proof, parentCapabilityOverride: null, requireParentAuthorization: false,
+                        applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
+                        signatureOnly: true);
+                    if (signature.Outcome == VerificationOutcome.CouldNotVerify)
+                        all.MarkUnchecked(scope, signature);
+                    else if (signature.IsValid)
+                        all.MarkUnchecked(scope, new()
+                        {
+                            Outcome = VerificationOutcome.CouldNotVerify, Message = failure.Message, Fault = failure
+                        });
                 }
             }
         }
