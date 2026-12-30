@@ -440,7 +440,8 @@ self-asserted root is not matched, which matters only to an application that acc
 holder-supplied root object.
 
 A successful signed revocation means that chain and invocation verification refuse the presented
-capability on that verifier, whichever of its proofs a holder keeps (#195). The proofs of a leaf can name different
+capability on that verifier, whichever of its proofs a holder keeps (#195). An id that the verifier's root resolver
+knows means that root: the request revokes the root, whatever capability is presented with it. The proofs of a leaf can name different
 copies of its parent, so the revocation walks every chain that verification would follow, not
 only the first that matches, and judges the revoker on each: controlling a link of one chain
 gives no authority over a chain that another delegator closed.
@@ -489,8 +490,15 @@ such as a `JsonNode`, as the JSON it stands for.
 One Warning per call names the delegators left out for a failed lookup, an unreadable chain or the
 limit, and for the limit it also says what to do. It names up to 16 and says when there are more. The
 controllers of the first recorded chain's parent come first. A co-signer under another copy of the parent, or one
-whose key belongs to a DID that the parent does not list, has no such place, so junk can take the 16. If
-the limit is reached and nothing could be recorded, a Warning says that instead.
+whose key belongs to a DID that the parent does not list, has no such place, so junk can take the 16. A name
+longer than 4,096 characters is cut and marked `… (shortened)`. If the limit is reached and nothing could be
+recorded, a Warning says that instead.
+
+Past the limit the records of the remaining delegators are read one delegator at a time, because
+`IRevocationService` has no call that returns several records. The reads stop once 17 are missing, one more than the Warning
+names. A delegator with a record of its own costs one read, or two if that record lapses before the
+capability, and only the size of the request bounds how many there are. An unscoped record that lasts settles all
+of them with one read. These reads come after the revoker's authority over one of the chains has been verified.
 
 A proof that can never verify does not count, or a junk proof whose host never answers would keep
 a revocation from succeeding. So a revocation asks the controllers of the parent, which is
@@ -537,8 +545,19 @@ The store key is `RevocationScope.KeyFor(id)`, a SHA-256 over the RFC 8785 form 
 and the scope's text, so no bare id is ever a key and collation cannot merge records.
 Stores implement `UpsertAsync`, a batched `GetAsync(keys)` and `DeleteAsync(key)`.
 `RevocationService` refuses a returned record whose key it did not request or whose stored
-id and scope disagree with its key, and reads each record back after writing it, so a store
-that drops or rewrites the scope fails verification closed instead of widening a revocation.
+id and scope disagree with its key, so a store that drops or rewrites the scope fails
+verification closed instead of widening a revocation.
+
+It reads each record back after writing it, and the write counts only if the store returns that id and
+scope with a record that lasts as long (#195). A record under the key need not be the one just written: the
+write may have been lost over a lapsed one, or a concurrent write that lapses earlier may have replaced it. A
+permanent write needs a permanent record back. For a dated one, a second of rounding is allowed, since many
+stores keep fewer digits than `DateTime`. Whether a record covers a capability is decided without that
+allowance: it has to last until the capability's `expires` exactly.
+
+A comparison of `DateTime` values ignores their `Kind`, so the service converts the date of a record to UTC
+before it stores it, and again when a store returns it. Local time is converted, and a date without a
+kind is UTC. A store is therefore always given UTC.
 
 Checking a capability never deletes a revocation record (#195). A record past its `ExpiresAt` is
 ignored, and removing it is up to the store. Until 7.0.0 a check deleted it by key after reading it, so a

@@ -72,6 +72,8 @@ decide.
 - The reverse: a holder or an outsider who keeps a revocation from ever returning `true`.
 - A store that pauses between its read and its return, with a write in the pause. Look for a read followed by a delete
   or a write by key: it acts on whatever the key holds by then.
+- A store that loses, delays, reorders, rounds or replays a write while the key already holds a lapsed or shorter record.
+  "A record is there" does not mean that this one is.
 
 **Malformed input** (raw strings, in Development and in Production; expect a 4xx with a fixed message and no exception detail)
 - A duplicate key at the top level and nested, `[]`, `{}`, `null` members, wrong JSON types, a lone surrogate, an

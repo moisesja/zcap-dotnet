@@ -47,7 +47,9 @@ Default endpoint contract:
   (authentication) and that the signer controls the capability or an ancestor (authorization).
   Returns `200` on success, `403` when unauthenticated/unauthorized, `400` on a malformed body or a
   route/body capability-id mismatch. There is **no** bare-`revokerDid` path. `200` means that the
-  capability no longer verifies here, whichever of its proofs a holder keeps. A new request for a capability
+  capability no longer verifies here, whichever of its proofs a holder keeps. There is one exception: if the id in the
+  request is that of a root that this verifier trusts, the request revokes that root, whatever capability is presented
+  with it. A new request for a capability
   that is already revoked returns `200` too and leaves the first record as it is; a replayed one returns
   `403`. A `403` can also follow a partial revocation; see
   [When a revocation is not complete](#when-a-revocation-is-not-complete).
@@ -90,11 +92,17 @@ their reason at `Debug`, because any client can cause them.
 - **The co-signer stays unreachable.** Anyone who holds the capability can add a proof under the name of a
   controller of its parent, and only that controller's key shows whether it is genuine. A holder with another
   capability can even delegate a copy of the parent to a controller they made up. An operator who
-  wants it revoked either way writes a record with `IRevocationService.RevokeAsync` for the capability id in
-  `RevocationScope.Delegated(<the delegator from the Warning>)`, without `ExpiresAt` or with the
-  capability's own. The next signed request then returns `true`. A record that is already in that scope is
-  replaced, so one with an earlier `ExpiresAt` shortens it. A revoker can also send the capability
+  wants it revoked either way writes a record with `IRevocationService.RevokeAsync` for the capability id,
+  without `ExpiresAt`. The next signed request then returns `true`. A record that is already in that scope is
+  replaced, so one with an `ExpiresAt` can shorten it. A revoker can also send the capability
   without that proof: `true` then covers that copy, and a genuine proof of the co-signer stays usable.
+
+  **Do not copy the scope of that record from the log.** Take the capability as it was issued, find the proof
+  of the delegator that the Warning names, and use `RevocationScope.ForDelegationProof(<that proof>)`. A record
+  for any other text has another key and revokes nothing. The Warning cuts a name after 4,096 characters and then ends it
+  in `… (shortened)`. Check the delegator before you write the record: it has to be one that you know as a controller of
+  the parent. If the capability as issued has no proof by it, a holder has added the proof. Then drop the proof
+  instead.
 - **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
   verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
   altered after it was signed: revoke the copy as it was issued. If the signer is unknown to you, or the copy as issued
@@ -115,7 +123,11 @@ their reason at `Debug`, because any client can cause them.
   those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
   parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
-  for it, as above.
+  for it, as above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
+  Delegators that do have a record are not limited: each costs one read of the store, or two if its record lapses
+  before the capability does. Only the size of the request bounds their number, and the endpoint reads at most 1 MB.
+  One permanent `RevocationScope.Unscoped` record answers for
+  all of them with one read, but it revokes the id on every chain.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
 verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of
@@ -198,6 +210,9 @@ public sealed class RevocationApplicationService
 }
 ```
 
+`ExpiresAt` says when the record lapses; without it, it never does. `RevokeAsync` accepts any `DateTime.Kind`: local
+time is converted to UTC, and a date without a kind is taken as UTC.
+
 A record is keyed by `RevocationRecord.Key`, an opaque digest of the id and its scope. Two records for
 one id in different scopes are distinct; a lookup in a scope also sees the id's unscoped record.
 
@@ -231,9 +246,16 @@ Implement `IRevocationStore` and register it. The contract (#158):
   so collation does not matter, but compare them exactly.
 - Persist every field, including `Scope` (its text form, `RevocationScope.ToString()` /
   `RevocationScope.Parse`), and return records unchanged. `RevocationService` refuses a returned
-  record whose key it did not request or whose stored id and scope disagree with its key, and reads
-  each record back after writing it, so a store that drops or rewrites the scope fails verification
-  closed instead of widening a revocation.
+  record whose key it did not request or whose stored id and scope disagree with its key, so a store
+  that drops or rewrites the scope fails verification closed instead of widening a revocation.
+- **`UpsertAsync` replaces the whole row**, also one that has lapsed. An insert that keeps an existing row, such as
+  `ON CONFLICT DO NOTHING`, loses the revocation. The service reads each record back after writing it. Unless the store
+  returns that id and scope with a record that lasts as long as the one written, the revocation fails, and the same
+  request can be sent again (#195). That happens when a write is lost or not visible yet, and when another writer replaces
+  the record in between with one that lapses earlier.
+- **Dates are written in UTC.** They may come back with any `DateTime.Kind`; one that is unspecified is taken as UTC. A
+  column with fewer digits may round `ExpiresAt` by up to a second. A record without `ExpiresAt` never lapses, so store
+  it as null, not as a date far away.
 - `GetAsync(keys)` returns the records stored under any of the given keys (a few dozen at most,
   two per chain link).
 - **Lapsed records stay until your store removes them.** Since 7.0.0 the library never deletes a record: it
