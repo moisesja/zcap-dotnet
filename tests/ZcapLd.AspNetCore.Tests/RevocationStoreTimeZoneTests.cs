@@ -9,8 +9,8 @@ using ZcapLd.RevocationEndpointsDemo;
 namespace ZcapLd.AspNetCore.Tests;
 
 /// <summary>
-/// A store that writes dates as text converts them, and reads one without a kind as local time. The service gives it
-/// UTC only, so a record lapses, and is cleaned up, at the same instant in every local time zone (#195).
+/// A store that writes dates as text has to convert them to UTC, and must not take one without a kind as local time. A
+/// record then lapses, and is cleaned up, at the same instant in every local time zone (#195).
 /// </summary>
 [Collection(LocalTimeZone.Collection)]
 public sealed class RevocationStoreTimeZoneTests : IDisposable

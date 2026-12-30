@@ -102,17 +102,21 @@ their reason at `Debug`, because any client can cause them.
   for any other text has another key and does not stop that proof. A name in the Warning that ends in `… (shortened)` was
   cut after 4,096 characters.
 
-  Check the delegator before you write the record: is it one that you know as a controller of the parent? If the capability
-  as issued has no proof by it, the proof is not necessarily junk, because a controller of the parent can sign the same
-  capability later. Then take the scope from the proof in the copy that you have. If in doubt, write the record. It
-  stops only links with this id that this delegator signed. Drop the proof only if a genuine one by that delegator may
-  stay usable.
+  Check the parent and the delegator before you write the record:
+
+  - *You know the parent, and the delegator is one of its controllers or owns a key that a controller's document
+    lists.* Write the record, also if the capability as issued has no proof by that delegator: it can sign the same
+    capability later. Then take the scope from the proof in the copy that you have.
+  - *You do not know the parent.* The holder may have delegated it, and then chose its controllers and the id of the
+    capability. The record stops every link with this id that the delegator signed, so it could stop a genuine
+    capability of theirs elsewhere. Revoke that parent, or the holder's own capability above it, instead.
+  - *You know the parent, and the delegator is neither.* Drop the proof.
 - **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
   verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
-  altered after it was signed: revoke the copy as it was issued. If the signer is unknown to you, or the copy as issued
-  gives the same answer, drop that proof or write a record for it, as above. Verification does not refuse a capability
-  because one of its proofs is bad: its other proofs still count. So a revocation records what it can confirm, and returns
-  `false` as long as it cannot be sure of the rest. A change that breaks the co-signer's own signature in the copy, such
+  altered after it was signed: revoke the copy as it was issued. If that copy has no proof by this delegator, or
+  gives the same answer, write a record for it or drop the proof, after the checks above. Verification does not refuse
+  a capability because one of its proofs is bad: its other proofs still count. So a revocation records what it can
+  confirm, and returns `false` as long as it cannot be sure of the rest. A change that breaks the co-signer's own signature in the copy, such
   as an undefined member or a suite context left out of `@context`, is not told apart from a forged proof. The answer
   can then be `true`, for that copy only, as if the proof had been left out. So revoke the capability as it was issued.
 - **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
@@ -127,7 +131,7 @@ their reason at `Debug`, because any client can cause them.
   those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
   parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
-  for it, as above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
+  for it, after the checks above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
   Delegators that do have a record are not limited: each costs one read of the store, or two if its record lapses
   before the capability does. Only the size of the request bounds their number, and the endpoint reads at most 1 MB.
   One permanent `RevocationScope.Unscoped` record answers for
@@ -273,7 +277,7 @@ Implement `IRevocationStore` and register it. The contract (#158):
   revocation that was made by mistake. The capability can verify again afterwards.
 - Checking a capability only reads, so a verifier that takes no revocations can use a read-only replica. Mind its lag:
   a revocation counts there once it has been replicated. A verifier that takes revocations has to see the latest state,
-  also what others wrote and deleted. A record that it finds counts as the revocation, and nothing is written.
+  also what others wrote and deleted: if it finds a record that lasts in the delegator's scope, it writes nothing.
 - Upgrading from 5.x: migrate each bare-id row to a record with `Scope = RevocationScope.Unscoped`
   and `Key = RevocationScope.Unscoped.KeyFor(capabilityId)`. Unscoped records apply to their id on
   every chain, so recorded revocations keep working; new signed revocations are always scoped.
@@ -324,7 +328,8 @@ Implement `IRevocationStore` as a composite:
 - Read-through cache for `GetAsync`, keyed by record key
 - Durable write-through in `UpsertAsync` (the service reads the key back immediately, so the
   cache must not serve a stale miss for a key just written). Write the durable store first and let its errors through:
-  the cache answers the read-back, so nothing else notices that the durable write was lost
+  the cache answers the read-back, so nothing else notices that the durable write was lost. If several instances have a
+  cache, a write or a delete by one of them has to remove the entry from all
 - Cleanup of lapsed records in the durable store, as in Strategy B; a cache entry must not outlive a write to its key
 
 ## 4. Revocation across verifier instances

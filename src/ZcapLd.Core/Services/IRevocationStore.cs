@@ -23,8 +23,8 @@ namespace ZcapLd.Core.Services;
 /// Such a record that is written later shortens the revocation.
 /// </para>
 /// <para>
-/// A verifier that takes revocations also has to see what others wrote and deleted, so do not give it a replica. A record
-/// that it finds counts as the revocation, and nothing is written.
+/// A verifier that takes revocations also has to see what others wrote and deleted, so do not give it a replica. If it
+/// finds a record that lasts in the delegator's scope, it writes nothing.
 /// </para>
 /// <para>
 /// Dates are written in UTC and may come back with any <see cref="DateTime.Kind"/>; one that is unspecified is taken as
