@@ -129,3 +129,44 @@ application's own `ISigningService` that adds the date after `DelegateCapability
 CHANGELOG says so), and a draft with the date in an extension member instead of `Expires`. The red team also corrected
 the migration notes: what to do with a listed date, which other members the listing includes, that an expired parent
 can be reported first, and that 6.x issued capabilities without an `expires`.
+
+## External review of 651cbf5
+
+Two changes, in new commits on top of 651cbf5:
+
+1. **A delegated parent without an `expires` is refused with and without a date for the child.** This replaces "an
+   explicit `expires` still wins" above for such a parent: the child would embed a link that every verification path
+   refuses. The message says to reissue the parent; "Pass expires" stays for a root. A parent is delegated if it has a
+   `parentCapability` or a delegation proof, since a root has neither.
+2. **Every missing `expires` can be listed.** Another copy of a parent can make the result `Valid`, so the migration
+   notes now say to look at each embedded delegated copy, and the published code does.
+
+Dates further up the chain stay with verification. A proof set can embed several copies of an ancestor, and a child
+verifies through any good one, so a check of one copy would refuse valid flows. Following every proof would repeat the
+verifier's chain search. The documents say to verify a parent from elsewhere first.
+`Issuance_LeavesTheRestOfTheChainToTheVerifier` keeps such a flow working.
+
+- [x] `DelegateCapabilityAsync`, with `Issuance_RefusesADelegationWithoutADate` extended: each undated parent with and
+      without a child date, no key lookup and no signature, and the same date `Valid` under a root and a dated parent.
+- [x] CHANGELOG, README, package README, architecture, requirements and XML docs.
+- [x] Remove or weaken each guard and watch a test fail.
+- [x] `zcap-red-team` by a fresh agent on `651cbf5..9879409`, then every suite on the corrected commit.
+
+| Check | Result |
+| --- | --- |
+| `dotnet build ZcapLd.sln -c Release --no-incremental` | no warnings |
+| `dotnet test ZcapLd.sln -c Release` | 1862 Core and 89 ASP.NET tests pass |
+| `ZcapLd.Examples`, demo walkthrough, file-based app | 18 checks, exit 0, 12 checks |
+| `interop/run-interop.sh`, `ZcapLd.Interop.Tests` | 12 and 118 checks, 1 test |
+| Native AOT publish and run (osx-arm64) | 18 checks; the only publish warnings come from Newtonsoft.Json |
+| The issuing checks, removed or weakened in 13 ways, one at a time | tests fail every time |
+| The CHANGELOG's listing, run as published | right for clean, nested, co-signed and two-copy capabilities, in both proof orders |
+
+Red team: every refusal came before a key was resolved, and following each message and each migration step gave a
+capability that verifies. No realistic flow is newly refused; a root object that itself carries a `parentCapability` or
+a delegation proof now counts as delegated. Its findings, all corrected:
+
+- The message for a parent with an unreadable date did not say to reissue it. Editing the date breaks the signature.
+- Nothing tested a proof set that starts with another kind of proof, or a root object with such a proof.
+- Two sentences said that issuance does not look at the parent or its ancestors; it does not check their dates. The
+  migration notes left out the order of revocation, and the introduction covered the direct parent only.
