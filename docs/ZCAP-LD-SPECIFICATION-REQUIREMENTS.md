@@ -71,8 +71,8 @@ context must include zcap/v1 and the proof suite context before the signature is
 trusted. The convenience `Invocation` envelope is a separate in-stack format.
 
 The document's `id` is the replay nonce. It must be the only node in the signed statements that no
-other node refers to, at signing (before the key is used) and at verification; otherwise the result is
-`MalformedCapability` (`DataIntegrityDocumentIdTests`).
+other node refers to. Otherwise signing throws `CapabilityValidationException` before the key is used, and
+verification returns `MalformedCapability` (`DataIntegrityDocumentIdTests`).
 Within the body, only statements are signed, not their layout.
 
 Freshness, controller authorization, signature validity, native restrictions,

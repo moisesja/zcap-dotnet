@@ -230,8 +230,10 @@ embedded parent).
 > for such a value. Delegating from a root without an `expires` throws, and so does delegating from a delegated
 > capability that has none. A capability or invocation document that needs too much canonicalization work is
 > refused, and so is an application document whose `id` the signature does not single out. If you have your own
-> `INonceStore`, it must keep each entry until the `expiresAt` that the verifier passes. zcap's own method
-> signatures and proof bytes are unchanged, and other 6.x capabilities still verify.
+> `INonceStore`, it must keep each entry until the `expiresAt` that the verifier passes. `RevokeCapabilityAsync`
+> returns `true` only when no proof of the capability verifies any more, so it returns `false` in more cases, and a
+> custom `IRevocationStore` has to remove lapsed records itself. zcap's own method signatures and proof bytes are
+> unchanged, and other 6.x capabilities still verify.
 
 ## Revocation Extensibility
 
@@ -480,7 +482,8 @@ that it accepts costs about this much:
 
 This is CPU time on one core of a laptop. One short delegation costs a few milliseconds, and a chain of ten short ones
 about 0.1 s. The last three rows need a very long action list in a chain that was validly signed, but the sender does
-not need a key of that chain: a copy of the capability is enough.
+not need a key of that chain: a copy of the capability is enough. Such a request also allocates a lot of short-lived
+memory: 4.5 GiB in total for an invocation with nine delegations of 289 actions, at a peak of about 113 MiB for the process.
 
 So your application still needs both of these in front of the verifier:
 

@@ -1,8 +1,8 @@
 <Project>
   <PropertyGroup>
-    <!-- Shared version for both packages. 7.0.0 is a major because of its dependencies (#174): consumers
-         inherit NetCrypto 2.0.0, which removes public types, and a did:key in a multibase other than
-         base58btc is no longer resolved. zcap's own API and every wire form are unchanged from 6.0.1.
+    <!-- Shared version for both packages. 7.0.0 is a major for two reasons. Consumers inherit NetCrypto 2.0.0
+         (#174), which removes public types. And its security fixes refuse some input that 6.0.1 accepted; the
+         CHANGELOG lists it. zcap's own API and every wire form are unchanged from 6.0.1.
          6.0.1 added native AOT, trimming and file-based app
          support through source-generated JSON (#154); every wire form, revocation key and caveat
          context is byte-identical to 6.0.0. 6.0.0 was the major: #157 restored custom caveats as a

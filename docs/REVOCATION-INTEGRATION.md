@@ -454,7 +454,7 @@ It never grants access. Binding the request to the copy is not planned
 `true`, and `200` from the endpoint, mean that the capability is revoked and recorded. They do not mean that this
 request was used for the first time. A request that has returned `true` returns `false` when it is sent to this verifier
 again, or to one that shares its nonce store, with one exception: it returns `true` again if its own write or its nonce
-store call takes so long that the store has forgotten the first use by then, which is at least a minute after the
-request's date stops being accepted. The record is written before the nonce is used, and a slow store must not turn a
-recorded revocation into a failure. So do not count revocations by this answer, and do not let it start something that
-must happen only once.
+store call takes so long that the store has forgotten the first use by then. The verifier dates the end of that entry at
+least a minute after the request's date stops being accepted, and the store applies it by its own clock. The record is
+written before the nonce is used, and a slow store must not turn a recorded revocation into a failure. So do not count
+revocations by this answer, and do not let it start something that must happen only once.
