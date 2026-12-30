@@ -8,7 +8,9 @@ namespace ZcapLd.Core.Services;
 /// </summary>
 /// <remarks>
 /// Guards the store contract (#158): a record the store returns must be one this service asked for,
-/// keyed consistently with its own id and scope, and a record just written must read back with that id and scope.
+/// keyed consistently with its own id and scope, and a record just written must read back with that id and scope and
+/// last as long as asked: for good if it was written without <see cref="RevocationRecord.ExpiresAt"/>, else until that
+/// date or longer. A store may round the date by up to a second.
 /// A violation throws, so the verifier fails closed (<c>CouldNotVerify</c>, or a false revocation
 /// result with the replay nonce unconsumed) rather than treating a scoped revocation as global or as
 /// missing.
@@ -19,6 +21,9 @@ namespace ZcapLd.Core.Services;
 /// </remarks>
 public sealed class RevocationService : IRevocationService
 {
+    // What a store may round off a date. It never applies to a record that was written to last for good.
+    private static readonly TimeSpan StoredPrecision = TimeSpan.FromSeconds(1);
+
     private readonly IRevocationStore _store;
     private readonly TimeProvider _timeProvider;
 
@@ -63,7 +68,7 @@ public sealed class RevocationService : IRevocationService
             RootCapabilityId = request.RootCapabilityId,
             RevokedBy = request.RevokedBy,
             RevokedAt = _timeProvider.GetUtcNow().UtcDateTime,
-            ExpiresAt = request.ExpiresAt,
+            ExpiresAt = request.ExpiresAt is { } expires ? ZcapTimestamps.AsUtc(expires) : null,
             Reason = request.Reason,
             Metadata = metadata
         };
@@ -72,20 +77,26 @@ public sealed class RevocationService : IRevocationService
 
         // Read the record back under its key. A store that drops the scope, rewrites it, or keys by the
         // bare id would otherwise turn this scoped revocation into a global one or into nothing, and the
-        // signed path would consume its replay nonce believing the write succeeded.
+        // signed path would consume its replay nonce believing the write succeeded. A record under the key need
+        // not be this one: the write may have been lost and left a lapsed record there, or a concurrent one that
+        // lapses earlier may have replaced it. So it has to last as long as this one.
         var requested = new HashSet<string>(StringComparer.Ordinal) { record.Key };
-        var stored = (await _store.GetAsync(requested, cancellationToken))
-            .FirstOrDefault(entry => entry is not null && ValidateReturned(entry, requested) && string.Equals(entry.Key, record.Key, StringComparison.Ordinal));
-        if (stored is null ||
-            !string.Equals(stored.CapabilityId, record.CapabilityId, StringComparison.Ordinal) ||
-            !record.Scope.Equals(stored.Scope))
+        if (!(await _store.GetAsync(requested, cancellationToken)).Any(stored =>
+                ValidateReturned(stored, requested) &&
+                string.Equals(stored.CapabilityId, record.CapabilityId, StringComparison.Ordinal) &&
+                record.Scope.Equals(stored.Scope) &&
+                LastsAsLongAs(stored, record)))
         {
             throw new InvalidOperationException(
-                $"The revocation store did not persist the record for '{record.CapabilityId}' ({record.Scope}) under its key.");
+                $"The revocation store did not persist the record for '{record.CapabilityId}' ({record.Scope}) under its key, " +
+                "or it holds one that lapses earlier.");
         }
 
         return record;
     }
+
+    private static bool LastsAsLongAs(RevocationRecord stored, RevocationRecord asked)
+        => stored.ExpiresAtUtc is not { } until || asked.ExpiresAtUtc - until <= StoredPrecision; // false if asked never lapses
 
     public Task<RevocationRecord?> GetRevocationAsync(string capabilityId, RevocationScope scope, CancellationToken cancellationToken = default)
     {
@@ -162,14 +173,5 @@ public sealed class RevocationService : IRevocationService
            && record.Scope is not null
            && requested.Contains(record.Key);
 
-    private bool IsExpired(RevocationRecord record)
-    {
-        if (!record.ExpiresAt.HasValue)
-        {
-            return false;
-        }
-
-        var now = _timeProvider.GetUtcNow().UtcDateTime;
-        return record.ExpiresAt.Value <= now;
-    }
+    private bool IsExpired(RevocationRecord record) => record.ExpiresAtUtc <= _timeProvider.GetUtcNow().UtcDateTime;
 }

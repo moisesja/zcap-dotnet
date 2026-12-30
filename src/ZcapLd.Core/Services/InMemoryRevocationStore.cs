@@ -25,8 +25,8 @@ public sealed class InMemoryRevocationStore : IRevocationStore
             Interlocked.Exchange(ref _writesSinceLastPurge, 0);
             // RevokedAt is the time of the service, which decides when a record lapses. If its clock is behind this
             // one, it still counts what has lapsed here.
-            var now = DateTime.UtcNow;
-            PurgeLapsed(record.RevokedAt < now ? record.RevokedAt : now);
+            var (now, revokedAt) = (DateTime.UtcNow, ZcapTimestamps.AsUtc(record.RevokedAt));
+            PurgeLapsed(revokedAt < now ? revokedAt : now);
         }
 
         _records[record.Key] = record;
@@ -37,7 +37,7 @@ public sealed class InMemoryRevocationStore : IRevocationStore
     {
         foreach (var entry in _records)
         {
-            if (entry.Value.ExpiresAt <= now)
+            if (entry.Value.ExpiresAtUtc <= now)
             {
                 _records.TryRemove(entry); // this record only: another may have taken its place since
             }

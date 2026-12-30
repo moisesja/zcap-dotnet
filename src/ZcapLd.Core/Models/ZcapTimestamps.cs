@@ -40,6 +40,13 @@ public static partial class ZcapTimestamps
     }
 
     /// <summary>
+    /// The same instant with <see cref="DateTimeKind.Utc"/>, which comparisons of <see cref="DateTime"/> ignore. A
+    /// value without a kind is taken as UTC, as every date on a revocation record is.
+    /// </summary>
+    internal static DateTime AsUtc(DateTime value)
+        => value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime();
+
+    /// <summary>
     /// Same as <see cref="Format"/> but returns null when the input is null.
     /// </summary>
     public static string? FormatOrNull(DateTime? value) => value.HasValue ? Format(value.Value) : null;

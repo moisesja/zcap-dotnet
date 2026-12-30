@@ -906,10 +906,80 @@ public class UncheckedCoSignerRevocationTests
         Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.Contain(" and more.");
     }
 
-    [Theory(DisplayName = "Past the limit the records of a bounded number of delegators are read")]
+    [Theory(DisplayName = "An operator's record covers a co-signer only if it lasts as long as the capability")]
+    [InlineData(0, true)]
+    [InlineData(-1, false)]
+    public async Task OperatorsRecord_HasToLast(int secondsAfterTheCapability, bool covered)
+    {
+        var leaf = await CoSignedAsync();
+        Break(leaf.Bob, "network");
+        await _revocations.RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(leaf.Bob), RevokedBy = "did:example:operator",
+            ExpiresAt = leaf.Capability.ExpiresAt!.Value.AddSeconds(secondsAfterTheCapability)
+        });
+
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().Be(covered);
+    }
+
+    // The service answers for one delegator at a time. An unscoped record would settle them all with one read.
+    [Theory(DisplayName = "Past the limit every delegator with a record of its own costs one read, and a missing one is named")]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task RecordReads_AreBounded(bool manyNames)
+    public async Task ManyRecordedDelegators_CostOneReadEach(bool oneIsMissing)
+    {
+        const int Recorded = 300;
+        var leaf = await CoSignedAsync();
+        var store = new CountingStore();
+        var service = new RevocationService(store);
+        var verifier = new VerificationService(_keys, service, _nonces, nonceWindow: null, logger: _log,
+            relationshipResolver: _controllers, rootResolver: _roots);
+        var others = Enumerable.Range(0, Recorded).Select(i => $"did:web:recorded-{i}.example").ToList();
+        foreach (var did in others)
+            await service.RevokeAsync(new RevocationRequest
+            {
+                CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(did), RevokedBy = "did:example:operator"
+            });
+        if (oneIsMissing) others.Insert(Recorded / 2, "did:web:missing.example");
+        var copy = With(leaf.Capability, [leaf.AliceProof, .. others.Select(did => Junk(leaf, did))]);
+        var request = await RequestAsync(copy, leaf.Alice);
+        store.Reads = 0;
+
+        (await verifier.RevokeCapabilityAsync(copy, request)).Should().Be(!oneIsMissing);
+
+        store.Reads.Should().BeInRange(Recorded, Recorded + 3 * Limit);
+        if (oneIsMissing)
+            Warnings.Should().ContainSingle().Which.Should().Contain("did:web:missing.example").And.NotContain("did:web:recorded");
+        else
+            Warnings.Should().BeEmpty();
+    }
+
+    // A record for the shortened name would have another key, so nobody should take it for the whole one.
+    [Fact(DisplayName = "A Warning says that it shortened a name, and the record that the proof names completes the revocation")]
+    public async Task ShortenedName_IsMarked()
+    {
+        var bob = $"did:web:{new string('b', 5000)}.example";
+        var leaf = await CoSignedAsync(false, bob);
+        Break(bob, "network");
+        var proof = Junk(leaf, bob);
+        var copy = With(leaf.Capability, leaf.AliceProof, leaf.BobProof, proof);
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse();
+
+        Warnings.Should().ContainSingle().Which.Should().Contain(bob[..4096] + "… (shortened)");
+        var warned = RevocationScope.Delegated(bob[..4096]);
+        warned.KeyFor(copy.Id).Should().NotBe(RevocationScope.ForDelegationProof(proof).KeyFor(copy.Id));
+        await _revocations.RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = copy.Id, Scope = RevocationScope.ForDelegationProof(proof), RevokedBy = "did:example:operator"
+        });
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeTrue();
+    }
+
+    [Theory(DisplayName = "Past the limit the reads stop once more delegators are missing than the Warning names")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RecordReads_StopAtTheMissingOnes(bool manyNames)
     {
         var leaf = await CoSignedAsync();
         var store = new CountingStore();

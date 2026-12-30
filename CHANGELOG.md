@@ -171,7 +171,8 @@ delegating from a delegated capability that has none.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
 - **A successful revocation stops the capability (#195).** `RevokeCapabilityAsync` could return true, and the
   ASP.NET endpoint `200`, while the capability kept working under another of its proofs. True now means that
-  chain and invocation verification refuse the presented capability, whichever of its proofs a holder keeps:
+  chain and invocation verification refuse the presented capability, whichever of its proofs a holder keeps. (If the id
+  in the request is that of a root the verifier trusts, the request revokes that root, whatever is presented with it.)
   - The proofs of one capability can name different copies of its parent. 6.0.1 recorded the first of those
     chains only. Every chain on which the revoker may revoke is now recorded.
   - A co-signer whose key, controller document or root could not be looked up was left out without a word to
@@ -202,6 +203,19 @@ delegating from a delegated capability that has none.
   - Checks only read, so they also work on a read-only replica of the store, where a lapsed record used to
     cause `CouldNotVerify`.
   - `InMemoryRevocationStore` removes lapsed records by itself, on one write in 100.
+- **A write that the store lost is no longer taken for a revocation (#195).** `RevocationService` reads each record back,
+  but it compared only the id and the scope. If the write was lost over a record that had lapsed or lapses
+  earlier, or if a concurrent write replaced it with such a record, the revocation was reported as done. The stored record must now
+  last as long as the one written: for good if that has no `ExpiresAt`, else until that date or longer. Otherwise
+  `RevokeAsync` throws `InvalidOperationException`, and a signed revocation returns false and can be retried.
+  - **Custom stores:** `UpsertAsync` has to replace an existing record, lapsed or not, and a record without `ExpiresAt`
+    has to come back without one. A date may be rounded by up to a second.
+- **The end date of a revocation record means the same in every time zone (#195).** `IRevocationService.RevokeAsync`
+  took `RevocationRequest.ExpiresAt` as it came and compared it with UTC. At UTC-5, a record written with
+  `DateTime.Now.AddHours(2)` had already lapsed, and the capability still verified; east of UTC a record lasted too
+  long. Local time is now converted to UTC, and a date without a `DateTime.Kind` is taken as UTC, in a request and in a record that a
+  store returns. A store is always given UTC. Signed revocations have no end date and were not affected. Check
+  records that you wrote with a local time: a store may hold the wrong instant.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation

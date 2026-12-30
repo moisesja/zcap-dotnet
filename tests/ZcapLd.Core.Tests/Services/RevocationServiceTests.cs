@@ -189,6 +189,107 @@ public class RevocationServiceTests
         await act.Should().ThrowAsync<InvalidOperationException>();
     }
 
+    // Seconds from now until the record that was asked for, and the one that reads back, lapse; null: never.
+    // The store may round a date by up to a second, but "never" is not a date.
+    [Theory]
+    [InlineData(null, null, true)]
+    [InlineData(null, -3600.0, false)]
+    [InlineData(null, 3600.0, false)]
+    [InlineData(null, 1e9, false)]
+    [InlineData(3600.0, null, true)]
+    [InlineData(3600.0, 3600.0, true)]
+    [InlineData(3600.0, 7200.0, true)]
+    [InlineData(3600.0, 3599.0, true)]
+    [InlineData(3600.0, 3598.9, false)]
+    [InlineData(3600.0, 1800.0, false)]
+    [InlineData(3600.0, -1.0, false)]
+    [InlineData(-3600.0, -3600.0, true)]
+    [InlineData(-3600.0, -7200.0, false)]
+    public async Task RevokeAsync_ConfirmsOnlyARecordThatLastsAsLongAsAsked(double? asked, double? stored, bool confirmed)
+    {
+        var now = DateTime.UtcNow;
+        DateTime? In(double? seconds) => seconds is { } value ? now.AddSeconds(value) : null;
+        var act = () => new RevocationService(new AnswersWithStore { ExpiresAt = In(stored) }).RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = "urn:uuid:lifetime", Scope = Alice, RevokedBy = "did:key:z6MkAlice", ExpiresAt = In(asked)
+        });
+
+        if (confirmed)
+            await act.Should().NotThrowAsync();
+        else
+            await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData(TimeSpan.TicksPerMicrosecond, true)]
+    [InlineData(TimeSpan.TicksPerMillisecond, true)]
+    [InlineData(TimeSpan.TicksPerSecond, true)]
+    [InlineData(TimeSpan.TicksPerMinute, false)]
+    public async Task RevokeAsync_AcceptsAStoreThatRoundsADate(long precision, bool accepted)
+    {
+        var service = new RevocationService(new AnswersWithStore { Change = date => date.AddTicks(-(date.Ticks % precision)) });
+        var expiresAt = new DateTime(2099, 1, 1, 0, 0, 59, DateTimeKind.Utc).AddTicks(TimeSpan.TicksPerSecond - 1);
+        Task<RevocationRecord> Revoke(DateTime? date) => service.RevokeAsync(
+            new RevocationRequest { CapabilityId = "urn:uuid:rounded", Scope = Alice, RevokedBy = "did:key:z6MkAlice", ExpiresAt = date });
+
+        if (accepted)
+            (await Revoke(expiresAt)).ExpiresAt.Should().Be(expiresAt);
+        else
+            await FluentActions.Awaiting(() => Revoke(expiresAt)).Should().ThrowAsync<InvalidOperationException>();
+        (await Revoke(null)).ExpiresAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task RevokeAsync_OfTwoConcurrentWrites_TheOneReplacedByAShorterRecordFails_AndSucceedsOnRetry()
+    {
+        var store = new AnswersWithStore();
+        var service = new RevocationService(store);
+        RevocationRequest Asked(DateTime? expiresAt) => new()
+        {
+            CapabilityId = "urn:uuid:concurrent", Scope = Alice, RevokedBy = "did:key:z6MkAlice", ExpiresAt = expiresAt
+        };
+        store.AfterNextWrite = () => service.RevokeAsync(Asked(DateTime.UtcNow.AddMinutes(5)));
+
+        await FluentActions.Awaiting(() => service.RevokeAsync(Asked(null))).Should().ThrowAsync<InvalidOperationException>();
+        await service.RevokeAsync(Asked(null));
+        (await service.GetRevocationAsync("urn:uuid:concurrent", Alice))!.ExpiresAt.Should().BeNull();
+
+        store.AfterNextWrite = () => service.RevokeAsync(Asked(null));
+        await FluentActions.Awaiting(() => service.RevokeAsync(Asked(DateTime.UtcNow.AddMinutes(5)))).Should()
+            .NotThrowAsync("the record that replaced it lasts longer");
+        (await service.GetRevocationAsync("urn:uuid:concurrent", Alice))!.ExpiresAt.Should().BeNull();
+    }
+
+    /// <summary>Returns every record with a fixed date, or with its own after a change.</summary>
+    internal sealed class AnswersWithStore : IRevocationStore
+    {
+        private DateTime? _expiresAt;
+        private bool _overrides;
+
+        public InMemoryRevocationStore Inner { get; init; } = new();
+        public DateTime? ExpiresAt { get => _expiresAt; init => (_expiresAt, _overrides) = (value, true); }
+        public Func<DateTime, DateTime> Change { get; init; } = date => date;
+        public Func<Task>? AfterNextWrite { get; set; }
+
+        public async Task UpsertAsync(RevocationRecord record, CancellationToken cancellationToken = default)
+        {
+            await Inner.UpsertAsync(record, cancellationToken);
+            if (AfterNextWrite is { } meanwhile)
+            {
+                AfterNextWrite = null;
+                await meanwhile();
+            }
+        }
+
+        public async Task<IReadOnlyList<RevocationRecord>> GetAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default)
+            => (await Inner.GetAsync(keys, cancellationToken)).Select(record => record with
+            {
+                ExpiresAt = _overrides ? _expiresAt : record.ExpiresAt is { } date ? Change(date) : null
+            }).ToArray();
+
+        public Task DeleteAsync(string key, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+    }
+
     /// <summary>Keys by bare capability id, as a 5.x backend did.</summary>
     private sealed class ByCapabilityIdStore : IRevocationStore
     {

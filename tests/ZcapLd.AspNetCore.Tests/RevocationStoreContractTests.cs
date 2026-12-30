@@ -1,3 +1,4 @@
+using System.Globalization;
 using FluentAssertions;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -136,6 +137,49 @@ public sealed class RevocationStoreContractTests : IDisposable
         (await store.GetAsync([record.Key])).Should().ContainSingle().Which.Reason.Should().Be("second");
     }
 
+    // A store that keeps the first record, or forgets to clear the date, would leave a revocation that lapses.
+    [Theory]
+    [MemberData(nameof(Stores))]
+    public async Task Upsert_ReplacesTheDateOfAnEarlierRecord(string kind)
+    {
+        var store = Create(kind);
+        var record = Record("urn:uuid:replace-date", Alice);
+        foreach (var expiresAt in new DateTime?[]
+                 {
+                     DateTime.UtcNow.AddHours(-1), null, DateTime.UtcNow.AddMinutes(5), null, DateTime.UtcNow.AddMinutes(5), DateTime.UtcNow.AddDays(9)
+                 })
+        {
+            await store.UpsertAsync(record with { ExpiresAt = expiresAt });
+
+            var stored = (await store.GetAsync([record.Key])).Should().ContainSingle().Subject.ExpiresAt;
+            if (expiresAt is { } date)
+                stored!.Value.ToUniversalTime().Should().BeCloseTo(date, TimeSpan.FromSeconds(1));
+            else
+                stored.Should().BeNull();
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Stores))]
+    public async Task ThroughTheService_ARevocationForGoodReplacesOneThatLapses(string kind)
+    {
+        var service = new RevocationService(Create(kind));
+        foreach (var seconds in new[] { -3600, 3600 })
+        {
+            var id = $"urn:uuid:lapses-{seconds}";
+            RevocationRequest Asked(DateTime? expiresAt) => new()
+            {
+                CapabilityId = id, Scope = Alice, RevokedBy = "did:key:z6MkAlice", ExpiresAt = expiresAt
+            };
+            await service.RevokeAsync(Asked(DateTime.UtcNow.AddSeconds(seconds)));
+            (await service.IsRevokedAsync(id, Alice)).Should().Be(seconds > 0);
+
+            await service.RevokeAsync(Asked(null));
+
+            (await service.GetRevocationAsync(id, Alice))!.ExpiresAt.Should().BeNull();
+        }
+    }
+
     [Theory]
     [MemberData(nameof(Stores))]
     public async Task ThroughTheService_ScopesIsolateAndUnscopedApplies(string kind)
@@ -246,6 +290,47 @@ public sealed class RevocationStoreContractTests : IDisposable
 
         _ = new SqliteRevocationStore(ConnectionString);
         (await store.GetAsync([RevocationScope.Unscoped.KeyFor("urn:uuid:legacy-1")])).Should().ContainSingle();
+    }
+
+    // The old table is dropped, so a row that lapses earlier must not stand in for the revocation in it.
+    [Theory]
+    [InlineData(null, "2026-01-01T00:00:00.0000000Z", null)]
+    [InlineData(null, "2099-01-01T00:00:00.0000000Z", null)]
+    [InlineData("2099-01-02T00:00:00.0000000Z", "2099-01-01T00:00:00.0000000Z", "2099-01-02T00:00:00.0000000Z")]
+    [InlineData("2099-01-01T00:00:00.0000000Z", "2099-01-02T00:00:00.0000000Z", "2099-01-02T00:00:00.0000000Z")]
+    [InlineData("2099-01-01T00:00:00.0000000Z", null, null)]
+    public async Task Sqlite_MigrationKeepsTheRecordThatLastsLonger(string? legacy, string? present, string? kept)
+    {
+        static DateTime? Date(string? text)
+            => text is null ? null : DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal);
+
+        const string Id = "urn:uuid:both";
+        await new SqliteRevocationStore(ConnectionString).UpsertAsync(Record(Id, RevocationScope.Unscoped) with { ExpiresAt = Date(present) });
+        await using (var connection = new SqliteConnection(ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var create = connection.CreateCommand();
+            create.CommandText = """
+                CREATE TABLE revocation_registry
+                (
+                    capability_id TEXT PRIMARY KEY,
+                    root_capability_id TEXT NULL,
+                    revoked_by TEXT NOT NULL,
+                    revoked_at TEXT NOT NULL,
+                    expires_at TEXT NULL,
+                    reason TEXT NULL,
+                    metadata_json TEXT NULL
+                );
+                INSERT INTO revocation_registry VALUES ($id, NULL, 'did:key:z6MkOwner', '2026-01-02T03:04:05.0000000Z', $legacy, NULL, NULL);
+                """;
+            create.Parameters.AddWithValue("$id", Id);
+            create.Parameters.AddWithValue("$legacy", (object?)legacy ?? DBNull.Value);
+            await create.ExecuteNonQueryAsync();
+        }
+
+        var store = new SqliteRevocationStore(ConnectionString);
+
+        (await store.GetAsync([RevocationScope.Unscoped.KeyFor(Id)])).Should().ContainSingle().Which.ExpiresAt.Should().Be(Date(kept));
     }
 
     [Fact]

@@ -29,7 +29,9 @@ public sealed class RevocationRequest
     public string RevokedBy { get; set; } = string.Empty;
 
     /// <summary>
-    /// Capability expiration used for revocation retention semantics.
+    /// When the revocation lapses, or null if it never does. Local time is converted to UTC, and a value of
+    /// unspecified <see cref="DateTime.Kind"/> is taken as UTC. The new record replaces one in the same scope, also one
+    /// that lasts longer.
     /// </summary>
     public DateTime? ExpiresAt { get; set; }
 

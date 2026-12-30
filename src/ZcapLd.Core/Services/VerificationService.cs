@@ -3514,8 +3514,12 @@ public class VerificationService : IVerificationService
         => string.Join(", ", scopes.Take(MaxChainCandidates).Select(scope => ForLog(scope.Delegator ?? string.Empty))) +
            (scopes.Count > MaxChainCandidates ? " and more" : string.Empty);
 
-    /// <summary>A text that a holder can choose, for a log entry.</summary>
-    private static string ForLog(string text) => text.Length > MaxLoggedNameLength ? text[..MaxLoggedNameLength] + "…" : text;
+    /// <summary>
+    /// A text that a holder can choose, for a log entry. A shortened delegator says so, because a record written for it
+    /// would have another key.
+    /// </summary>
+    private static string ForLog(string text)
+        => text.Length > MaxLoggedNameLength ? text[..MaxLoggedNameLength] + "… (shortened)" : text;
 
     /// <summary>The scopes of the delegators whose proofs <paramref name="capability"/> carries, valid or not.</summary>
     private static IEnumerable<RevocationScope> DelegatorScopes(Capability capability)
@@ -3548,7 +3552,7 @@ public class VerificationService : IVerificationService
     }
 
     private static bool Lasts(RevocationRecord record, DateTime? expiresAt)
-        => record.ExpiresAt is null || record.ExpiresAt >= expiresAt;
+        => record.ExpiresAtUtc is not { } until || until >= expiresAt;
 
     /// <summary>
     /// Reads the informational reason/metadata, which the revocation context makes RDFC sign. They

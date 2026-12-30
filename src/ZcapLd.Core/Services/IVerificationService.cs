@@ -203,7 +203,8 @@ public interface IVerificationService
     /// <para>
     /// Whether <paramref name="capability"/> names a root is decided by the configured
     /// <see cref="IRootCapabilityResolver"/>, not by its shape. A known root id is authorized against
-    /// the resolved root, never the supplied copy. A root-shaped or <c>urn:zcap:root:</c> id that does
+    /// the resolved root, never the supplied copy. Such a request revokes that root, whatever capability is presented
+    /// with it, so true is then about the root only. A root-shaped or <c>urn:zcap:root:</c> id that does
     /// not resolve returns false (Issue #155).
     /// </para>
     /// <para>
@@ -229,8 +230,9 @@ public interface IVerificationService
     /// "Could not be checked" is a failed lookup of a signer's key, a controller document or a root (#195), also for
     /// a proof past its own <c>expires</c>, which a verifier with a slower clock would still accept. One
     /// Warning names the delegators left out, and the same request can be retried while it is fresh. If the
-    /// outage lasts, an operator can write the missing record (<see cref="IRevocationService.RevokeAsync"/> in
-    /// <see cref="RevocationScope.Delegated(string)"/>); the next request then returns true. A proof by a signer
+    /// outage lasts, an operator can write the missing record (<see cref="IRevocationService.RevokeAsync"/>);
+    /// the next request then returns true. Take its scope from that delegator's proof in the capability as it was issued
+    /// (<see cref="RevocationScope.ForDelegationProof(Proof)"/>), not from the Warning, which may shorten a name. A proof by a signer
     /// that the parent does not list can never verify, so it does not hold the answer back and its key is not
     /// looked up. That is the resolvers' answer at the time of the call. If one of the parent's controllers, or
     /// something above the parent, cannot be looked up, the proof's signature decides. A proof whose chain is

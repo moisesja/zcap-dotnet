@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using ZcapLd.Core.Services;
 
 namespace ZcapLd.Core.Models;
 
@@ -43,9 +44,13 @@ public sealed record RevocationRecord
     public DateTime RevokedAt { get; init; }
 
     /// <summary>
-    /// UTC expiration timestamp for revocation retention.
+    /// When the record lapses, or null if it never does. <see cref="IRevocationService.RevokeAsync"/> writes it in UTC.
+    /// A store may return it with another <see cref="DateTime.Kind"/>; one that is unspecified is taken as UTC.
     /// </summary>
     public DateTime? ExpiresAt { get; init; }
+
+    /// <summary><see cref="ExpiresAt"/> for a comparison, whatever kind the store returned it with.</summary>
+    internal DateTime? ExpiresAtUtc => ExpiresAt is { } expires ? ZcapTimestamps.AsUtc(expires) : null;
 
     /// <summary>
     /// Optional free-form reason associated with the revocation.

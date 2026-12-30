@@ -12,13 +12,20 @@ namespace ZcapLd.Core.Services;
 /// distinct, and a backend whose primary key is the capability id would let a record written under an
 /// attacker's scope overwrite a legitimate one. Store every field of the record and return it
 /// unchanged; <see cref="RevocationService"/> refuses a returned record whose key it did not request
-/// or whose stored id and scope disagree with its key, and reads each record back after writing it,
-/// so a store that drops or rewrites the scope fails verification closed instead of widening a
-/// revocation. Keys are fixed-width hex, so collation does not matter, but compare them exactly. A
-/// lookup asks for a few dozen keys at most (two per chain link). The store must be read-your-writes
-/// for the writer: the service reads a record back immediately after <see cref="UpsertAsync"/>, so an
-/// eventually consistent backend fails that revocation (the request can be retried; its nonce is not
-/// consumed).
+/// or whose stored id and scope disagree with its key, so a store that drops or rewrites the scope fails
+/// verification closed instead of widening a revocation. Keys are fixed-width hex, so collation does not
+/// matter, but compare them exactly. A lookup asks for a few dozen keys at most (two per chain link).
+/// <para>
+/// The store must be read-your-writes for the writer. The service reads a record back immediately after
+/// <see cref="UpsertAsync"/>, and the revocation fails unless the store returns that id and scope with a record that
+/// lasts as long as the one written (#195). An eventually consistent backend, a lost write and a concurrent write of a
+/// record that lapses earlier all fail it. The request can be retried; its nonce is not consumed.
+/// </para>
+/// <para>
+/// Dates are written in UTC and may come back with any <see cref="DateTime.Kind"/>; one that is unspecified is taken as
+/// UTC. A backend that keeps fewer digits may round <see cref="RevocationRecord.ExpiresAt"/> by up to a second. A
+/// record without that date never lapses and must come back without one.
+/// </para>
 /// <para>
 /// The library reads and writes records but never deletes one (#195), so verification also works on a read-only
 /// replica. A record past its <see cref="RevocationRecord.ExpiresAt"/> is ignored and stays until the store
@@ -31,7 +38,8 @@ namespace ZcapLd.Core.Services;
 public interface IRevocationStore
 {
     /// <summary>
-    /// Inserts or replaces the record stored under <see cref="RevocationRecord.Key"/>.
+    /// Inserts the record, or replaces every field of the one stored under the same <see cref="RevocationRecord.Key"/>,
+    /// also when that one has lapsed. Keeping the earlier record would lose a revocation.
     /// </summary>
     Task UpsertAsync(RevocationRecord record, CancellationToken cancellationToken = default);
 

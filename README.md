@@ -300,7 +300,9 @@ Configure storage via `IRevocationStore`:
 - smart-contract/oracle-backed stores for decentralized persistence
 - hybrid cache + durable store composites for high-throughput workloads
 
-A custom store also removes lapsed records: the library ignores a record past its `ExpiresAt` but never deletes one.
+In a custom store, `UpsertAsync` replaces an existing record, lapsed or not. The service reads each record back, and the
+revocation fails unless it lasts as long as asked. The store also removes lapsed records: the library ignores a record
+past its `ExpiresAt` but never deletes one.
 
 Full developer guide: [`docs/REVOCATION-INTEGRATION.md`](docs/REVOCATION-INTEGRATION.md)
 

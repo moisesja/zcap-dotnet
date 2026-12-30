@@ -318,11 +318,22 @@ public sealed class SqliteRevocationStore : IRevocationStore
         {
             using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
+            // A row that is there already stays only if it lasts as long: the old table is dropped below, and
+            // a lapsed row would otherwise stand in for a revocation that still counts.
             insert.CommandText = """
-                INSERT OR IGNORE INTO revocation_records
+                INSERT INTO revocation_records
                 (revocation_key, capability_id, scope, root_capability_id, revoked_by, revoked_at, expires_at, reason, metadata_json)
                 VALUES
-                ($revocationKey, $capabilityId, $scope, $rootCapabilityId, $revokedBy, $revokedAt, $expiresAt, $reason, $metadataJson);
+                ($revocationKey, $capabilityId, $scope, $rootCapabilityId, $revokedBy, $revokedAt, $expiresAt, $reason, $metadataJson)
+                ON CONFLICT(revocation_key) DO UPDATE SET
+                    root_capability_id = excluded.root_capability_id,
+                    revoked_by = excluded.revoked_by,
+                    revoked_at = excluded.revoked_at,
+                    expires_at = excluded.expires_at,
+                    reason = excluded.reason,
+                    metadata_json = excluded.metadata_json
+                WHERE excluded.expires_at IS NULL AND revocation_records.expires_at IS NOT NULL
+                    OR excluded.expires_at > revocation_records.expires_at;
                 """;
             AddRecordParameters(insert, record);
             insert.ExecuteNonQuery();
