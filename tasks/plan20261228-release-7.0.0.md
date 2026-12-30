@@ -81,11 +81,11 @@ Merge order from the plans: #175 before #176, because both change the same check
       projects, the interop harness and `tests/ZcapLd.Interop.Tests`, the native AOT sample, the file-based app,
       `examples/ZcapLd.Examples`, and the revocation demo's `--walkthrough`. Open both `.nupkg` files and check the
       version, the dependencies and the README.
-- [ ] The private pull request with the four fixes and this preparation is reviewed and merged. CI passes on `main`.
-- [ ] Publish the four advisories once 7.0.0 is on nuget.org.
-- [ ] **With the owner's go-ahead:** tag the merge commit `core-v7.0.0`, wait until nuget.org lists the package, then
+- [x] The private pull request with the four fixes and this preparation is reviewed and merged. CI passes on `main`.
+- [x] Publish the four advisories once 7.0.0 is on nuget.org.
+- [x] **With the owner's go-ahead:** tag the merge commit `core-v7.0.0`, wait until nuget.org lists the package, then
       tag the same commit `aspnet-v7.0.0`.
-- [ ] "After Publishing" checks for both packages, from an empty package cache.
+- [x] "After Publishing" checks for both packages, from an empty package cache.
 
 ## Gaps found on the way
 
@@ -177,3 +177,17 @@ Each needs the owner's choice: fix it or file it.
   changelog. The second review, at the head commit, found them resolved and no remaining blocker, and the owner asked
   for the merge. On a local merge with `main`, 1,247 Core and 89 ASP.NET tests passed, and interop, the examples and the
   AOT sample did too.
+- **The four security fixes and the release preparation** merged as 024d148 on 2026-12-30, from a private fork (head
+  4dd7ef7). The external reviewer asked for two changes in the first review, found both resolved at 5785b5d and
+  recommended merging 4dd7ef7. One remark about the README's upgrade note was left for the change that adds these
+  results. CI does not run in a private fork, so it ran on `main` after the merge: 4 of 4 workflows passed.
+- **7.0.0 is published** from 024d148, with the owner's go-ahead. `core-v7.0.0` was tagged on 2026-12-30 at 15:47 UTC and
+  listed at 16:05, `aspnet-v7.0.0` was tagged at 16:01 and listed at 16:19. The owner asked for the second tag before
+  Core was listed. That did no harm, because Core was listed first. Both logs say `Your package was pushed`.
+- **Checked from nuget.org**, each with an empty package cache: a delegate, invoke, replay and revoke round trip with
+  `ZcapLd.Core`, for Ed25519 and P-256, and the revocation demo's walkthrough with `ZcapLd.AspNetCore`. The published
+  6.0.1 and 7.0.0 verify each other's documents.
+- **The four advisories are public.** GHSA-g6wg-665g-gvxc was published at 15:41 UTC, right after the merge and about 25
+  minutes before Core was listed; the other three followed at 15:59. Next time, publish an advisory only when the package
+  is on nuget.org. Publishing one also deletes its private fork, with the pull request and its reviews.
+- **Filed after the release**, outside any milestone: #209 to #213.

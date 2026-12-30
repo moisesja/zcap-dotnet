@@ -231,7 +231,8 @@ embedded parent).
 > capability that has none. A capability or invocation document that needs too much canonicalization work is
 > refused, and so is an application document whose `id` the signature does not single out. If you have your own
 > `INonceStore`, it must keep each entry until the `expiresAt` that the verifier passes. `RevokeCapabilityAsync`
-> returns `true` only when no proof of the capability verifies any more, so it returns `false` in more cases, and a
+> returns `true` only when this verifier refuses the presented copy from now on, whichever of its proofs a holder
+> keeps, so it returns `false` in more cases. Another copy of the capability, with other proofs, may still verify. A
 > custom `IRevocationStore` has to remove lapsed records itself. zcap's own method signatures and proof bytes are
 > unchanged, and other 6.x capabilities still verify.
 
