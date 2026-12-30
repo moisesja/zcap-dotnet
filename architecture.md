@@ -193,8 +193,11 @@ the document's statements, not its JSON layout, so `@included`, `@reverse` or a 
 node on top without changing a signed byte. `SignedDocumentRoot` therefore reads the canonical statements and
 accepts the id only when it is the one subject that no other subject refers to. That node is a function of the
 signed statements, so one signature admits one id. Statements in named graphs are ignored, so an embedded
-credential with a proof is fine. Signing applies the same check. Do not replace it with a ban on JSON-LD keywords: a
-cycle needs none. Do not key replay on `proofValue`: a P-256 signature has a second valid value.
+credential with a proof is fine. Signing applies the same check before it calls the signer, as it does with every
+check of the document that needs no signature: the key may be in a remote and audited service. It runs once DataProofs
+has canonicalized the document, so a document that DataProofs refuses keeps that exception. Do not replace the check
+with a ban on JSON-LD keywords: a cycle needs none. Do not key replay on `proofValue`: a P-256 signature has a second
+valid value.
 
 Envelope invocations and signed revocations have no `@context` of their own. They are canonicalized
 under zcap/v1 plus the suite context so `created` and `proofPurpose` are signed, and revocations also

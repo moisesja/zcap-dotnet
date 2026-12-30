@@ -218,7 +218,8 @@ public class SigningService : ISigningService
     /// an <c>id</c> with at least one property (e.g. an absolute-IRI <c>type</c>). The id is the replay nonce,
     /// so it must be the only node of the document that no other node refers to: a second top-level node
     /// (<c>@included</c>) or a nested reference back to the id is refused, as the verifier would refuse it.</param>
-    /// <exception cref="CapabilityValidationException">The document's id is not one the signature binds.</exception>
+    /// <exception cref="CapabilityValidationException">The document's id is not one the signature binds. The signer
+    /// is not called for such a document.</exception>
     public Task<JsonObject> SignCapabilityInvocationAsync(
         InvocationCapability capability,
         string capabilityAction,
@@ -282,13 +283,17 @@ public class SigningService : ISigningService
         if (CanonicalizationBudget.GetRejectionReason(document, proof) is { } budgetReason)
             throw new CapabilityValidationException(budgetReason);
 
-        var didSigner = CreateLegacySigner(signerDid, resolvedKey, suite.ProofType);
+        // The verifier's own check, so an issuer learns of a document it would refuse here and not there. It is the
+        // last step before the key is used, which may be a remote and audited call. DataProofs has canonicalized the
+        // document and the proof by then, so what it refuses keeps its own exception.
+        var didSigner = CreateLegacySigner(signerDid, resolvedKey, suite.ProofType, beforeSigning: () =>
+        {
+            if (!_legacyProofCrypto.IsDocumentRoot(document, proof, documentId))
+                throw new CapabilityValidationException(
+                    $"The invocation document id is the replay nonce and {SignedDocumentRoot.RequirementMessage}.");
+        });
         proof.ProofValue = await _legacyProofCrypto.CreateProofValueAsync(document, proof, didSigner);
         ConfirmSignature(document, proof, resolvedKey);
-        // The verifier's own check, so an issuer learns of a document it would refuse here and not there.
-        if (!_legacyProofCrypto.IsDocumentRoot(document, proof, documentId))
-            throw new CapabilityValidationException(
-                $"The invocation document id is the replay nonce and {SignedDocumentRoot.RequirementMessage}.");
 
         var secured = document.DeepClone()!.AsObject();
         secured["proof"] = JsonSerializer.SerializeToNode(proof, ZcapJsonOptions.TypeInfo<Proof>());
@@ -430,11 +435,13 @@ public class SigningService : ISigningService
         return suite.ContextUrl;
     }
 
-    private DidSignerAdapter CreateLegacySigner(string signerDid, ResolvedKey resolvedKey, string expectedProofType)
+    private DidSignerAdapter CreateLegacySigner(
+        string signerDid, ResolvedKey resolvedKey, string expectedProofType, Action? beforeSigning = null)
         => new(
             _signer,
             signerDid,
             ResolvedKeyTypeMap.ToNetCryptoKeyType(resolvedKey.KeyType),
             expectedProofType,
-            resolvedKey.PublicKeyBytes);
+            resolvedKey.PublicKeyBytes,
+            beforeSigning);
 }

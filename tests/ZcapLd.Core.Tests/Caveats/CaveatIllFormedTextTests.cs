@@ -576,17 +576,6 @@ public partial class CaveatIllFormedTextTests
         return data;
     }
 
-    private sealed class CountingSigner(IDidSigner inner) : IDidSigner
-    {
-        public int Calls { get; private set; }
-
-        public Task<SignatureResult> SignAsync(string did, byte[] data)
-        {
-            Calls++;
-            return inner.SignAsync(did, data);
-        }
-    }
-
     private sealed class Issuer
     {
         private readonly InMemoryDidProvider _keys;

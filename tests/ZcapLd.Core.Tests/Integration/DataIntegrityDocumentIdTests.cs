@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DataProofsDotnet;
 using FluentAssertions;
 using NetCrypto;
 using Xunit;
@@ -9,6 +10,8 @@ using ZcapLd.Core.Exceptions;
 using ZcapLd.Core.Models;
 using ZcapLd.Core.Services;
 using ZcapLd.Core.Tests.Helpers;
+using JsonLdDataLossException = DataProofsDotnet.Rdfc.JsonLdDataLossException;
+using RdfCanonicalizationException = DataProofsDotnet.Rdfc.RdfCanonicalizationException;
 
 namespace ZcapLd.Core.Tests.Integration;
 
@@ -27,12 +30,14 @@ public class DataIntegrityDocumentIdTests
         """{"id":"{B}","type":"P#Cred","P#name":"x","proof":{"type":"Ed25519Signature2020","created":"2026-01-01T00:00:00Z","proofPurpose":"assertionMethod","verificationMethod":"did:example:i#k","proofValue":"z3"}}""";
 
     private readonly InMemoryDidProvider _did = new();
+    private readonly CountingSigner _signer;
     private readonly SigningService _signing;
     private readonly CapabilityService _caps;
 
     public DataIntegrityDocumentIdTests()
     {
-        _signing = new SigningService(_did, _did);
+        _signer = new CountingSigner(_did);
+        _signing = new SigningService(_signer, _did);
         _caps = new CapabilityService(_signing);
     }
 
@@ -114,13 +119,36 @@ public class DataIntegrityDocumentIdTests
         var ids = new Ids();
         var document = Document(ids.Fill(layout));
 
+        var calls = _signer.Calls;
         var sign = () => holder.SignAsync(document);
         (await sign.Should().ThrowAsync<CapabilityValidationException>(shape))
             .Which.Message.Should().Contain(SignedDocumentRoot.RequirementMessage);
+        _signer.Calls.Should().Be(calls, "the refusal needs no signature, so the key must not be used");
+        await holder.SignAsync(Document(ids.Fill("""{"id":"{A}","type":"P#Req"}""")));
+        _signer.Calls.Should().Be(calls + 1, "control");
 
         var secured = await holder.SignRawAsync(document);
         await ExpectUnboundIdAsync(NewVerifier(), secured, shape);
         await ExpectUnboundIdAsync(NewVerifier(), Present(secured, ids.Fill(otherLayout)), shape + ", other layout");
+    }
+
+    /// <summary>Documents that DataProofs refuses to sign, of which the first three also bind no id.</summary>
+    [Theory]
+    [InlineData("""{"@context":["https://w3id.org/zcap/v1"],"id":"{A}"}""", typeof(JsonLdDataLossException))]
+    [InlineData("""{"id":"{A}","nobodyDefinesThis":1}""", typeof(JsonLdDataLossException))]
+    [InlineData("""{"id":"{A}","@included":[{"id":"{B}","type":"relative"}]}""", typeof(JsonLdDataLossException))]
+    [InlineData("""{"id":"{A}","type":"P#Req","nobodyDefinesThis":1}""", typeof(JsonLdDataLossException))]
+    [InlineData("""{"@context":["https://w3id.org/zcap/v1","https://nobody.example/v1"],"id":"{A}","type":"P#Req"}""", typeof(RdfCanonicalizationException))]
+    public async Task DocumentThatCannotBeCanonicalized_KeepsThatRefusal_AtSigning(string body, Type cause)
+    {
+        // The id check canonicalizes the document too. It must not come first and answer in place of DataProofs.
+        var holder = await HolderAsync();
+        var calls = _signer.Calls;
+
+        var sign = () => holder.SignAsync(Document(new Ids().Fill(body)));
+
+        (await sign.Should().ThrowAsync<ProofGenerationException>()).Which.InnerException.Should().BeOfType(cause);
+        _signer.Calls.Should().Be(calls);
     }
 
     [Fact]

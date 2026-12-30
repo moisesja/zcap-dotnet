@@ -90,6 +90,8 @@ stage.
   proofs repeats their cost.
 - **Read a time again after a wait.** A date that was checked before a lookup or a store call may have passed when the
   answer comes. Check it again before you rely on it, and decide what happens if it passed.
+- **Finish every check that needs no signature before you call `IDidSigner`.** It may be a remote and audited key
+  service. Count its calls in the test of the refusal.
 
 ## Keeping the contract true
 
