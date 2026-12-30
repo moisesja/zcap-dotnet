@@ -906,6 +906,80 @@ public class UncheckedCoSignerRevocationTests
         Warnings.Should().ContainSingle().Which.Should().Contain(leaf.Bob).And.Contain(" and more.");
     }
 
+    /// <summary>The same leaf, signed over an <c>expires</c> that this library refuses to issue (#185).</summary>
+    private async Task<Leaf> WithExpiresAsync(Leaf leaf, string? expires)
+    {
+        var both = leaf.Both();
+        both.Expires = expires;
+        var (alice, bob) = (both.Proof!.DelegationProofs().First(), both.Proof.DelegationProofs().Last());
+        both.Proof = null;
+        await ProofMemberSigner.SignAsync(_dids, both, alice, leaf.Alice);
+        await ProofMemberSigner.SignAsync(_dids, both, bob, leaf.Bob);
+        return leaf with { Capability = With(both, alice), AliceProof = alice, BobProof = bob };
+    }
+
+    // Such a capability is refused everywhere, but a 6.x verifier that shares the store may read the date and accept it.
+    [Theory(DisplayName = "A co-signer past the search limit is recorded, also if the capability has no expires that can be read")]
+    [InlineData(null)]
+    [InlineData("23:59:59")]
+    public async Task ListedCoSignerPastTheLimit_IsRecordedWithoutAReadableExpires(string? expires)
+    {
+        var leaf = await WithExpiresAsync(await CoSignedAsync(), expires);
+        await _revocations.RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(leaf.Bob), RevokedBy = "did:example:operator",
+            ExpiresAt = DateTime.UtcNow.AddYears(1)
+        });
+        var junk = Enumerable.Range(0, 3 * Limit).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        var full = With(leaf.Capability, [leaf.AliceProof, .. junk, leaf.BobProof]);
+
+        (await RevokeAsync(full, leaf.Alice)).Should().BeFalse("nobody looked at all of the junk");
+
+        (await RecordAsync(full, leaf.Bob))!.ExpiresAt.Should().BeNull("a dated record does not last as long as this capability");
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+    }
+
+    [Theory(DisplayName = "A co-signer below a root that cannot be looked up withholds success, also without an expires that can be read")]
+    [InlineData(null)]
+    [InlineData("23:59:59")]
+    public async Task UndecidedCoSigner_WithholdsSuccessWithoutAReadableExpires(string? expires)
+    {
+        var (dated, owner, _, secondRoot, _) = await TwoParentsAsync();
+        var leaf = await WithExpiresAsync(dated, expires);
+        var request = await RequestAsync(leaf.Capability, owner);
+        _roots.Down[secondRoot.Id] = new HttpRequestException("down");
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse();
+
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull();
+        Warnings.Should().ContainSingle().Which.Should().Contain("omits a co-signer").And.Contain(leaf.Bob);
+
+        EndOutage();
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeTrue();
+        (await RecordAsync(leaf.Capability, leaf.Bob)).Should().NotBeNull();
+    }
+
+    [Theory(DisplayName = "Only a record without a date lasts as long as a capability without an expires that can be read")]
+    [InlineData(null)]
+    [InlineData("23:59:59")]
+    public async Task DatedRecord_DoesNotSettleACapabilityWithoutAReadableExpires(string? expires)
+    {
+        var leaf = await WithExpiresAsync(await CoSignedAsync(), expires);
+        Break(leaf.Bob, "network");
+        Task OperatorAsync(string delegator, DateTime? until) => _revocations.RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(delegator), RevokedBy = "did:example:operator", ExpiresAt = until
+        });
+        await OperatorAsync(leaf.Alice, DateTime.MaxValue);
+        await OperatorAsync(leaf.Bob, DateTime.MaxValue);
+
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeFalse();
+
+        (await RecordAsync(leaf.Capability, leaf.Alice))!.ExpiresAt.Should().BeNull("the signed revocation replaced the dated record");
+        await OperatorAsync(leaf.Bob, null);
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+    }
+
     [Theory(DisplayName = "An operator's record covers a co-signer only if it lasts as long as the capability")]
     [InlineData(0, true)]
     [InlineData(-1, false)]

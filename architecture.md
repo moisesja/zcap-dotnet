@@ -553,7 +553,8 @@ scope with a record that lasts as long (#195). A record under the key need not b
 write may have been lost over a lapsed one, or a concurrent write that lapses earlier may have replaced it. One
 that comes after the read-back is not noticed. A permanent write needs a permanent record back. For a dated
 one, a second of rounding is allowed, since many stores keep fewer digits than `DateTime`. Whether a record covers a capability is decided without that
-allowance: it has to last until the capability's `expires` exactly.
+allowance: it has to last until the capability's `expires` exactly. A capability whose `expires` is missing or
+cannot be read (#185) counts as one that never expires, so only a record without a date covers it.
 
 A comparison of `DateTime` values ignores their `Kind`, so the service converts the date of a record to UTC
 before it stores it, and compares the date of a returned one in UTC. Local time is converted, and a

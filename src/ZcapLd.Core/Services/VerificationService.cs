@@ -3466,8 +3466,8 @@ public class VerificationService : IVerificationService
 
                     var signature = await VerifySingleDelegationProofAsync(
                         capability, proof, parentCapabilityOverride: null, requireParentAuthorization: false,
-                        applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false, requireDelegatedExpires: false,
-                        signatureOnly: true);
+                        applyCreatedCheck: false, applyCaveatPolicy: false, applyProofExpiry: false,
+                        requireDelegatedExpires: false, signatureOnly: true);
                     if (signature.Outcome == VerificationOutcome.CouldNotVerify)
                         all.MarkUnchecked(scope, signature);
                     else if (signature.IsValid)

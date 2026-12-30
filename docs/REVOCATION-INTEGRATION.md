@@ -127,6 +127,8 @@ their reason at `Debug`, because any client can cause them.
   `true`.
 - **An ancestor is only suspended**, by an operator's record that lapses before the capability expires. If every chain
   is suspended, nothing is recorded. Send the request again when that record has lapsed, or revoke the ancestor for good.
+  Below an ancestor that is revoked for good the answer is `false` too, because the capability is stopped already and
+  nothing is recorded. To have a record for each capability of a chain, start with the last one.
 - **More than 16 chains.** The Warning says so and names up to 16 delegators that are not recorded, starting with
   those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
@@ -136,6 +138,9 @@ their reason at `Debug`, because any client can cause them.
   before the capability does. Only the size of the request bounds their number, and the endpoint reads at most 1 MB.
   One permanent `RevocationScope.Unscoped` record answers for
   all of them with one read, but it revokes the id on every chain.
+
+A capability whose own `expires` is missing or cannot be read is refused, but it can be revoked. It counts as one that
+never expires, so only a record without a date settles it.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
 verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of

@@ -205,18 +205,18 @@ delegating from a delegated capability that has none.
   - `InMemoryRevocationStore` removes lapsed records by itself, on one write in 100.
 - **A write that the store lost is no longer taken for a revocation (#195).** `RevocationService` reads each record back,
   but it compared only the id and the scope. If the write was lost over a record that had lapsed or lapses
-  earlier, or if a concurrent write replaced it with such a record, the revocation was reported as done. The stored record must now
-  last as long as the one written: for good if that has no `ExpiresAt`, else until that date or longer. Otherwise
-  `RevokeAsync` throws `InvalidOperationException`, and a signed revocation returns false and can be retried.
+  earlier, or if a concurrent write replaced it with such a record, the revocation was reported as done. The stored
+  record must now last as long as the one written: for good if that has no `ExpiresAt`, else until that date or
+  longer. Otherwise `RevokeAsync` throws `InvalidOperationException`, and a signed revocation returns false and can be retried.
   - **Custom stores:** `UpsertAsync` has to replace an existing record, lapsed or not, and a record without `ExpiresAt`
     has to come back without one. A date may be rounded by up to a second. A verifier that takes revocations has to read
     the latest state, not a replica: it writes nothing if it finds a record that lasts.
 - **The end date of a revocation record means the same in every time zone (#195).** `IRevocationService.RevokeAsync`
   took `RevocationRequest.ExpiresAt` as it came and compared it with UTC. At UTC-5, a record written with
   `DateTime.Now.AddHours(2)` had already lapsed, and the capability still verified; east of UTC a record lasted too
-  long. Local time is now converted to UTC, and a date without a `DateTime.Kind` is taken as UTC, in a request and in a record that a
-  store returns. A store is always given UTC. Signed revocations have no end date and were not affected. Check
-  records that you wrote with a local time: a store may hold the wrong instant.
+  long. Local time is now converted to UTC, and a date without a `DateTime.Kind` is taken as UTC, in a request and in
+  a record that a store returns. A store is always given UTC. Signed revocations have no end date and were not
+  affected. Check records that you wrote with a local time: a store may hold the wrong instant.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation
