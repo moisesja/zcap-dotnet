@@ -114,10 +114,10 @@ public class InMemoryNonceStoreTests
         results.Count(r => r == true).Should().Be(9, "all others should be flagged as replays");
     }
 
-    [Theory(DisplayName = "An ended entry can be used again by one caller only, also while a purge removes ended entries")]
+    [Theory(DisplayName = "An ended entry can be used again by exactly one caller, also while a purge removes ended entries")]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TryMarkAsUsed_ConcurrentReuseOfEndedNonce_OnlyOneSucceeds(bool purge)
+    public async Task TryMarkAsUsed_ConcurrentReuseOfEndedNonce_ExactlyOneSucceeds(bool purge)
     {
         // Every caller reads the same ended entries. One replaces each of them, and neither the others nor a
         // purge may remove the replacement. A round of 100 writes starts one purge. With an offset of 50 it
@@ -131,12 +131,18 @@ public class InMemoryNonceStoreTests
             await store.TryMarkAsUsedAsync($"offset-{i}");
         var ids = Enumerable.Range(0, perRound).Select(i => $"nonce-{i}").ToArray();
         var fresh = new int[perRound];
-        var usedTwice = 0;
+        var (completed, usedTwice, refusedToAll) = (0, 0, 0);
         var now = DateTime.UtcNow;
-        using var barrier = new Barrier(callers, _ =>
+        using var barrier = new Barrier(callers, phases =>
         {
-            // Between rounds: count, then let every entry end.
-            usedTwice += fresh.Count(count => count > 1);
+            // After each round: count, then let every entry end. The first phase ends before the first round.
+            if (phases.CurrentPhaseNumber > 0)
+            {
+                completed++;
+                usedTwice += fresh.Count(count => count > 1);
+                refusedToAll += fresh.Count(count => count == 0);
+            }
+
             Array.Clear(fresh);
             now = now.AddMinutes(1);
             clock.Fixed = now;
@@ -160,7 +166,9 @@ public class InMemoryNonceStoreTests
         foreach (var thread in threads)
             thread.Join();
 
+        completed.Should().Be(rounds, "every round must be counted, the last one too");
         usedTwice.Should().Be(0, "two callers must never both be told that a nonce is fresh");
+        refusedToAll.Should().Be(0, "an ended entry must not refuse every caller");
     }
 
     /// <summary>

@@ -1517,26 +1517,26 @@ public class UncheckedCoSignerRevocationTests
             proofs.Add(await SignAsync(leaf.Capability, signer, leaf.AliceProof.CapabilityChain!));
         if (searchTwice)
             await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        // Proofs that do not verify come first, so every search meets them: listed controllers signed them for another
+        // capability. The genuine proofs of the same controllers come last, where only the pass after the searches is.
+        var another = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(leaf.Capability);
+        another.Controller = leaf.Alice;
+        for (var i = 0; i < 4; i++)
+            proofs.Insert(0, await SignAsync(another, others[^(i + 1)], leaf.AliceProof.CapabilityChain!));
         var copy = With(leaf.Capability, [.. proofs]);
         AssertWithinTheWorkLimit(copy);
+        var suite = CountingCryptosuite.Install(_verifier, leaf.AliceProof.Type);
 
         (await RevokeAsync(copy, leaf.Holder)).Should().BeTrue();
 
         foreach (var signer in others.Append(leaf.Alice).Append(leaf.Bob))
             (await RecordAsync(copy, signer)).Should().NotBeNull();
-        var checks = _keys.KeyLookups.GroupBy(method => method.Split('#')[0]).ToDictionary(group => group.Key, group => group.Count());
-        checks.Should().HaveCount(others.Length + 4, "every co-signer, the holder's request, and the root's controller above them");
+        var checks = suite.Checked.GroupBy(proofValue => proofValue).ToDictionary(group => group.Key, group => group.Count());
+        checks.Keys.Should().Contain(copy.Proof!.Values.Select(proof => proof.ProofValue!))
+            .And.HaveCount(proofs.Count + 2, "every proof of the capability, the holder's request, and the proof of the parent");
         checks.Values.Should().OnlyContain(count => count <= (searchTwice ? 2 : 1));
     }
 
-    // The records are written before the nonce is used, so only its dates keep an old request from writing.
-    [Theory(DisplayName = "A request whose date passes during either search records nothing for any co-signer")]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    [InlineData(true, true)]
-    public async Task RequestThatEndsDuringASearch_RecordsNothing(bool inTheSecondSearch, bool byItsOwnExpires)
-    {
     [Fact(DisplayName = "A capability over the work limit can be revoked in parts, with a new request for each part")]
     public async Task OverTheWorkLimit_InParts_NeedsANewRequestForEachPart()
     {
@@ -1561,6 +1561,14 @@ public class UncheckedCoSignerRevocationTests
         (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
     }
 
+    // The records are written before the nonce is used, so only its dates keep an old request from writing.
+    [Theory(DisplayName = "A request whose date passes during either search records nothing for any co-signer")]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RequestThatEndsDuringASearch_RecordsNothing(bool inTheSecondSearch, bool byItsOwnExpires)
+    {
         var leaf = await CoSignedAsync();
         if (inTheSecondSearch)
             await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof); // the first search does not look its key up
