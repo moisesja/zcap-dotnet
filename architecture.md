@@ -472,8 +472,9 @@ failures. It starts with the signers that the parent lists as controllers. The c
   proof in a form that is refused (the root reference as an object, an embedded parent without its
   own `@context`, a value as an array of one) and keep the original. The signature is checked for the
   proofs of this kind that the walks reached. One that does not verify counts as junk, even if it is a
-  genuine proof with a member added that no context defines: the copy then says no more about that
-  signer than one from which the proof was removed;
+  genuine proof with a member added that no context defines, or whose suite context was taken out of the
+  capability's `@context`: the copy then says no more about that signer than one from which the proof was
+  removed;
 - the same for a chain on which a signature above the leaf does not verify, also when the leaf's proof
   led to other chains as well. DataProofs refuses some proofs for the way they are written, and its answer
   does not differ from the one for a forged proof.
@@ -499,7 +500,7 @@ that does not verify settles the proof. A holder who wants a `false` can still g
 forged proof under the name of a listed controller, while that controller cannot be reached; the
 same under a copy of the parent that the holder delegated from another capability of their own,
 with a controller they chose; a proof on a chain that gives no answer, whose signature verifies or
-whose signer cannot be looked up; a chain of their own under another trusted root; more chains than
+whose signer cannot be looked up; a chain of their own under any trusted root; more chains than
 the limit. The chain on which verification accepts the copy is recorded in each case, and so is everything else
 that could be checked. The copy without that proof can be revoked.
 

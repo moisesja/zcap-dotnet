@@ -6,7 +6,7 @@ namespace ZcapLd.Core.Services;
 /// <summary>
 /// Default in-memory revocation store for development/testing, keyed by <see cref="RevocationRecord.Key"/>.
 /// One write in 100 also removes the records that had lapsed at the <see cref="RevocationRecord.RevokedAt"/> of the
-/// record being written.
+/// record being written, or by now if that is earlier.
 /// </summary>
 public sealed class InMemoryRevocationStore : IRevocationStore
 {

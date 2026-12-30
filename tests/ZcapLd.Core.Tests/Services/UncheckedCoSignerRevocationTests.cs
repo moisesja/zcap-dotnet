@@ -342,6 +342,17 @@ public class UncheckedCoSignerRevocationTests
         _keys.KeyLookups.Count(method => method.StartsWith(leaf.Bob, StringComparison.Ordinal)).Should().Be(1);
     }
 
+    [Fact(DisplayName = "A co-signer whose key cannot be looked up is asked for once on each chain")]
+    public async Task DeadCoSigner_IsLookedUpOnce()
+    {
+        var (leaf, owner, _, _, _) = await TwoParentsAsync();
+        Break(leaf.Bob, "network");
+
+        (await RevokeAsync(leaf.Both(), owner)).Should().BeFalse();
+
+        _keys.KeyLookups.Count(method => method.StartsWith(leaf.Bob, StringComparison.Ordinal)).Should().Be(1);
+    }
+
     [Fact(DisplayName = "The log says why a revocation is not complete, at Debug where any client could cause it")]
     public async Task TheLogSaysWhy()
     {

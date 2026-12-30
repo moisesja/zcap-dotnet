@@ -100,11 +100,13 @@ their reason at `Debug`, because any client can cause them.
   altered after it was signed: revoke the copy as it was issued. If the signer is unknown to you, or the copy as issued
   gives the same answer, drop that proof or write a record for it, as above. Verification does not refuse a capability
   because one of its proofs is bad: its other proofs still count. So a revocation records what it can confirm, and returns
-  `false` as long as it cannot be sure of the rest.
+  `false` as long as it cannot be sure of the rest. A change that breaks the co-signer's own signature in the copy, such
+  as an undefined member or a suite context left out of `@context`, is not told apart from a forged proof. The answer
+  can then be `true`, for that copy only, as if the proof had been left out. So revoke the capability as it was issued.
 - **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
   object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
-  has to revoke it. That delegator can be the holder, who can add a proof on a chain of their own under another
+  has to revoke it. That delegator can be the holder, who can add a proof on a chain of their own under any
   root that you trust. What the signer may revoke is recorded then too, and the copy without that proof returns
   `true`.
 - **An ancestor is only suspended**, by an operator's record that lapses before the capability expires. If every chain
@@ -121,9 +123,9 @@ account. Proofs that have already expired never keep a valid chain from being re
 chain cannot be reached any more, send the copy without the proofs that lead to it, also when the date that has passed
 is on a parent's proof. That returns `true` if the signer may revoke every chain that is left.
 
-A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back.
-There are two exceptions, in which the signature decides: the proof holds the revocation back if it verifies or
-if its key cannot be looked up.
+A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back within the
+limit of 16 chains. There are two exceptions, in which the signature decides: the proof holds the revocation back if it
+verifies or if its key cannot be looked up.
 
 - A controller of the parent cannot be asked, and its document might list the signer. That includes a controller
   whose DID method has only a key resolver registered, until one that implements
