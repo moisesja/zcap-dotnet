@@ -362,6 +362,7 @@ public class InvokerKeyOutcomeTests
     {
         private readonly InMemoryNonceStore _inner = new();
         public int Writes { get; private set; }
+        public DateTime? LastEnd { get; private set; }
         public Exception? Failure { get; set; }
 
         public Task<bool> TryMarkAsUsedAsync(string nonce, DateTime? expiresAt = null, CancellationToken cancellationToken = default)
@@ -369,6 +370,7 @@ public class InvokerKeyOutcomeTests
             if (Failure is not null)
                 throw Failure;
             Writes++;
+            LastEnd = expiresAt;
             return _inner.TryMarkAsUsedAsync(nonce, expiresAt, cancellationToken);
         }
     }

@@ -161,6 +161,27 @@ public class NonceLifetimeTests
         });
     }
 
+    // An envelope's chain is checked before its date, so only the lookups for the request itself are saved there.
+    [Fact(DisplayName = "The signer of a request that is too old when it arrives is not looked up")]
+    public async Task OldRequest_CostsNoLookupOfItsSigner()
+    {
+        foreach (var path in AllPaths)
+        {
+            var bed = await Bed.CreateAsync();
+            var tooOld = await bed.SignAsync(path, DateTime.UtcNow - VerificationService.DefaultNonceWindow - Slack);
+
+            (await tooOld(bed.NewVerifier())).Should().Be(VerificationOutcome.StaleProof, "{0}", path);
+
+            var signer = path == Path.Revocation ? bed.Owner : bed.Holder;
+            bed.Resolver.Asked.Should().NotContain(did => did.StartsWith(signer), "{0}", path);
+            if (path != Path.Envelope)
+                bed.Resolver.Asked.Should().BeEmpty("{0}", path);
+            bed.Nonces.Asked.Should().BeEmpty("{0}", path);
+            (await (await bed.SignAsync(path, DateTime.UtcNow))(bed.NewVerifier())).Should().Be(VerificationOutcome.Valid);
+            bed.Resolver.Asked.Should().Contain(did => did.StartsWith(signer), "{0}: control", path);
+        }
+    }
+
     [Fact(DisplayName = "A store that answers after the window: an invocation is stale, a recorded revocation is done")]
     public async Task SlowStore_AdmitsNoStaleInvocation_AndKeepsARecordedRevocation()
     {
@@ -345,6 +366,9 @@ public class NonceLifetimeTests
         /// <summary>True once the chosen lookup was asked for before its answer was due.</summary>
         public bool Held { get; private set; }
 
+        /// <summary>The DID or DID URL of each key and controller lookup so far.</summary>
+        public List<string> Asked { get; } = [];
+
         public void HoldNext(Path path, Lookup lookup, Bed bed, DateTime answerAt)
         {
             _did = lookup == Lookup.DelegatorKey || path == Path.Revocation ? bed.Owner : bed.Holder;
@@ -354,6 +378,7 @@ public class NonceLifetimeTests
 
         private async Task HoldAsync(string did, bool key)
         {
+            Asked.Add(did);
             if (_did is null || key != _key || !did.StartsWith(_did, StringComparison.Ordinal))
                 return;
             _did = null;
