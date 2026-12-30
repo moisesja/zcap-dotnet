@@ -401,8 +401,9 @@ URLs as trusted revocation policy.
 - A signature can be checked only after its content is canonicalized, so anyone can make the revocation endpoint work.
   A revocation can search the capability twice and costs more than any other call. Set a body limit and a rate limit:
   see [the limits and measured times](../README.md#limit-requests-before-they-reach-the-verifier).
-- The verifier reads the age of a signed request again just before it writes the first record. If the lookups took
-  so long that the request is no longer fresh, the answer is `false` and nothing is recorded. Sign a new one.
+- The verifier reads the dates of a signed request again after the lookups, before it records anything. If the lookups
+  took so long that the request is no longer fresh, or is past its own `expires`, the answer is `false` and nothing is
+  recorded. Sign a new one.
 
 ### Security note — `reason`/`metadata` are signed but informational (6.0.0)
 

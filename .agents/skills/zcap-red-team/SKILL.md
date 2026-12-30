@@ -64,7 +64,8 @@ decide.
 **Invocation and revocation**
 - Replay the request at another target, action, root or verifier (confused deputy).
 - Replay after the nonce expires, with `created` at each edge of the window and in the future. Do the same with each
-  lookup, and the store itself, slower than the time that is left.
+  lookup, and the store itself, slower than the time that is left, and with a proof's own `expires`. For a revocation,
+  look at what was recorded and not only at the answer.
 - Dates .NET reads but XSD does not (a time alone, a date alone, a space for the `T`, a month name) in the capability's
   `expires`, a proof's `created` and a proof's own `expires`, at the leaf, on an ancestor and on one co-signer. Look
   for a path that skips a date it cannot read. Such a capability must stay revocable.

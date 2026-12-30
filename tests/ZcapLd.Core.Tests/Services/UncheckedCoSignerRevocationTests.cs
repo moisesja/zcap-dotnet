@@ -1529,19 +1529,24 @@ public class UncheckedCoSignerRevocationTests
         checks.Values.Should().OnlyContain(count => count <= (searchTwice ? 2 : 1));
     }
 
-    // The records are written before the nonce is used, so only the age keeps an old request from writing.
-    [Theory(DisplayName = "A request that grows too old during either search records nothing for any co-signer")]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task RequestThatAgesDuringASearch_RecordsNothing(bool inTheSecondSearch)
+    // The records are written before the nonce is used, so only its dates keep an old request from writing.
+    [Theory(DisplayName = "A request whose date passes during either search records nothing for any co-signer")]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RequestThatEndsDuringASearch_RecordsNothing(bool inTheSecondSearch, bool byItsOwnExpires)
     {
         var leaf = await CoSignedAsync();
         if (inTheSecondSearch)
             await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof); // the first search does not look its key up
-        var created = DateTime.UtcNow - VerificationService.DefaultNonceWindow + TimeSpan.FromSeconds(4);
+        var end = DateTime.UtcNow + TimeSpan.FromSeconds(4);
         var request = await _signing.SignRevocationAsync(leaf.Capability.Id, leaf.Holder, leaf.Capability.InvocationTarget,
-            reason: null, metadata: null, createdOverride: created);
-        var tooOld = created + VerificationService.DefaultNonceWindow + TimeSpan.FromMilliseconds(100);
+            reason: null, metadata: null, createdOverride: byItsOwnExpires ? null : end - VerificationService.DefaultNonceWindow);
+        if (byItsOwnExpires)
+            await ProofMemberSigner.ResignAsync(_dids, request, leaf.Holder, "expires",
+                JsonSerializer.SerializeToElement(ZcapTimestamps.Format(end)));
+        var tooOld = end + TimeSpan.FromMilliseconds(100);
         var aged = false;
         _keys.Failures[leaf.Bob] = async () =>
         {

@@ -586,14 +586,16 @@ later one is kept.
 A signed request binds the capability id. It does not bind the copy presented with it, and
 it does not name a verifier: `invocationTarget` is signed but only compared with the request
 body. Records are written before the nonce is consumed, so a failed write can be retried
-with the same request. The request's age is read again just before the first write, because the nonce
-cannot stop a write that comes before it. It is not read after the write: the record exists, so a slow
-store must not turn success into a failure. An incomplete revocation does not use up the nonce, so the
-same request can be sent again until its date is no longer accepted.
+with the same request. The request's age and its own `expires` are read again after the search, before
+anything is recorded, because the nonce cannot stop a write that comes before it. They are read once for
+all records, so that a date that passes meanwhile does not leave only some of the co-signers recorded. They
+are not read after the write: the record exists, so a slow store must not turn success into a failure. An
+incomplete revocation does not use up the nonce, so the same request can be sent again until its date is
+no longer accepted.
 
-Because records come before the nonce, a captured request can be re-posted while it is fresh (until five minutes after its
-`created`, by default) with another copy of the id, which records that copy's scopes before the
-replay is refused, or sent to another verifier that trusts the chain, which records it too.
+Because records come before the nonce, a captured request can be re-posted while it is fresh (until five
+minutes after its `created`, by default) with another copy of the id, which records that copy's scopes before
+the replay is refused, or sent to another verifier that trusts the chain, which records it too.
 Every recorded scope still comes from a proof verified on a chain that verifier trusts, or
 would but for a proof's own expiry, and on which the signer may revoke, so a replay can only
 widen a revocation the signer could have made, and it grants nothing. This is accepted for

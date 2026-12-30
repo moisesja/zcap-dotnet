@@ -64,9 +64,10 @@ delegating from a delegated capability that has none.
   that an operator had lifted. Capability, action and target stayed bound.
 
   The verifier now asks the store to keep a nonce until the later of now and `created`, plus the window, plus a
-  margin: the clock tolerance, and at least one minute. It reads the age again just before and just after it asks the
-  store, and again just before it writes a revocation. An invocation that gets too old meanwhile is `StaleProof`. If
-  that is known before the store is asked, the nonce is not used up.
+  margin: the clock tolerance, and at least one minute. For an invocation, it reads the age again just before and just
+  after it asks the store. One that got too old meanwhile is `StaleProof`, and if that is known before the store is
+  asked, the nonce is not used up. For a revocation, it reads the age again after the lookups, before it records
+  anything.
 
   `InMemoryNonceStore` could also tell two concurrent callers that the same nonce was fresh, if its earlier entry had
   just ended. It now removes only the entry that it read.
@@ -250,7 +251,8 @@ delegating from a delegated capability that has none.
     timestamp, at the leaf and for every ancestor.
   - An invocation proof returns `StaleProof` for both, and a signed revocation request is refused. Both
     invocation formats read the invocation's date before the first lookup and again just before the nonce store
-    is asked, so an invocation that has expired by then does not use up its nonce.
+    is asked, so an invocation that has expired by then does not use up its nonce. A revocation request's date is
+    also read again after the lookups, before anything is recorded.
   - A value that is not a JSON string is `MalformedCapability` for the whole capability, also in the proof of an
     embedded ancestor. As with a null member below, such a copy cannot be revoked or delegated from; use one
     without that proof.

@@ -1245,7 +1245,7 @@ public class VerificationService : IVerificationService
     /// <summary>
     /// <see cref="VerificationOutcome.StaleProof"/> for an invocation proof whose own <c>expires</c> has passed
     /// or is not a timestamp, else null (#176). Both invocation formats read it before the first lookup and
-    /// again just before the nonce is used.
+    /// again just before the nonce is used, and a signed revocation again before it records anything.
     /// </summary>
     private static VerificationResult? CheckInvocationProofExpires(Proof proof)
         => ReadProofExpiry(proof) == ProofExpiry.NotPassed
@@ -3156,9 +3156,10 @@ public class VerificationService : IVerificationService
             if (grants.Count == 0)
                 return false;
 
-            // The lookups may have been slow. The write comes before the nonce, so only the date keeps a
-            // request that is no longer accepted from writing: read it again.
-            if (IsStale(createdUtc))
+            // The lookups may have been slow. The write comes before the nonce, so only its dates keep a
+            // request that is no longer accepted from writing: read its age and its own expires again. Once,
+            // for all grants: a date that passes meanwhile must not leave only some of the co-signers recorded.
+            if (IsStale(createdUtc) || CheckInvocationProofExpires(proof) is not null)
                 return false;
 
             // Record the revocation durably BEFORE consuming the replay nonce. If the store write
@@ -3187,7 +3188,8 @@ public class VerificationService : IVerificationService
             // Replay protection (nonce = request id): consumed only after the durable write
             // succeeded. A replayed id still returns false here, without undoing what it wrote. The date
             // is not read again: the record exists, so a slow write must not be reported as a failure. A
-            // replay whose own write outlasts the nonce entry therefore also returns true: it is recorded.
+            // replay whose own write or nonce call outlasts the nonce entry therefore also returns true: it
+            // is recorded.
             if (await _nonceStore.TryMarkAsUsedAsync(signedRevocation.Id, GetNonceEntryEnd(createdUtc)))
                 return false;
 
