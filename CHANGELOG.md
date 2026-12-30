@@ -17,8 +17,8 @@ only in these cases (see Security):
 - A date in its chain is not an `xsd:dateTime`: the `expires` of a delegated capability, or the `created` of a
   delegation proof. Examples are `23:59:59`, `2099-12-31` and `2099-12-31 00:00:00Z`. zcap formats the dates
   you pass it correctly, but a delegation without a date of its own copied the parent's string.
-- It is delegated, or has a delegated parent, without an `expires`. 6.x issued one when you delegated from a root
-  without a date. Chain verification already refused such a chain, but `VerifyCapabilityProofAsync` did not.
+- It, or a delegated capability above it, has no `expires`. 6.x issued one when you delegated from a root without
+  a date. Chain verification already refused such a chain, but `VerifyCapabilityProofAsync` did not.
 - A delegation proof in its chain carries its own `expires` that has passed or is not an `xsd:dateTime`. zcap
   never writes that member.
 
@@ -100,7 +100,8 @@ delegating from a delegated capability that has none.
     or for a missing `expires`, is `MalformedCapability` or `InvalidProofTime`, unless something else fails first,
     such as an expired parent or another proof of a set. `VerifyCapabilityChainAsync` only returns `false`.
     Re-delegate the first capability in the chain that has the problem and everything delegated from it, and revoke
-    the old ones. A bad or missing date does not prevent that.
+    the old ones. A bad or missing date does not prevent the revocation. Start with the last capability in the
+    chain, because `RevokeCapabilityAsync` returns `false` for one below a revoked capability.
   - **Every date in another form, and every missing `expires`.** Verification does not find them all. A capability
     with several proofs is `Valid` through one of them, although another has such a date or embeds a copy of a parent
     that has one or has no `expires`. So look at the capability, its proofs and every embedded parent. This lists

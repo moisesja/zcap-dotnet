@@ -309,9 +309,9 @@ public class StrictTimestampTests
         await FluentActions.Awaiting(() => _signing.SignCapabilityAsync(draft, _owner, Proof.CapabilityDelegationPurpose, [root.Id]))
             .Should().ThrowAsync<CapabilityValidationException>().WithMessage("*expires must be an xsd:dateTime*");
         await FluentActions.Awaiting(() => _caps.DelegateCapabilityAsync(foreign, _holder, ["read"]))
-            .Should().ThrowAsync<CapabilityValidationException>().WithMessage("The parent capability's expires*");
+            .Should().ThrowAsync<CapabilityValidationException>().WithMessage("The parent capability's expires*Reissue the parent with such a date.");
         await FluentActions.Awaiting(() => _caps.DelegateCapabilityAsync(foreign, _holder, ["read"], DateTime.UtcNow.AddDays(1)))
-            .Should().ThrowAsync<CapabilityValidationException>().WithMessage("The parent capability's expires*");
+            .Should().ThrowAsync<CapabilityValidationException>().WithMessage("The parent capability's expires*Reissue the parent with such a date.");
         (await _caps.ValidateCapabilityAsync(foreign)).Should().BeFalse();
     }
 
@@ -342,6 +342,10 @@ public class StrictTimestampTests
         await FluentActions.Awaiting(() => caps.DelegateCapabilityAsync(root, _holder, ["read"]))
             .Should().ThrowAsync<CapabilityValidationException>().WithMessage("*root capability has no expires to inherit. Pass expires.");
 
+        // Not a delegation proof, so it marks nothing.
+        var otherProof = await ProofAsync("assertionMethod", _owner, Now(), expires: null);
+        otherProof.ProofValue = "z";
+
         // A date on the child does not make up for the parent's. A parentCapability or a delegation proof alone also
         // shows that the parent is no root.
         Capability Without(Action<Capability> remove)
@@ -355,6 +359,11 @@ public class StrictTimestampTests
                      undatedParent,
                      Without(copy => copy.Proof = null),
                      Without(copy => copy.ParentCapability = null),
+                     Without(copy =>
+                     {
+                         copy.ParentCapability = null;
+                         copy.Proof = ProofSet.FromValues([otherProof, copy.Proof!.Primary]);
+                     }),
                      Without(copy => copy.ParentCapability = ""),
                  })
             foreach (var expires in new[] { null, inAnHour })
@@ -373,6 +382,8 @@ public class StrictTimestampTests
         (await OutcomesAsync(await caps.DelegateCapabilityAsync(datedParent, _holder, ["read"], inAnHour), _holder))
             .Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
         root.ParentCapability = ""; // As the verifier reads it, a root still.
+        root = CapabilityJson.Parse(CapabilityJson.Serialize(root)); // A copy: the trusted root itself has no proof.
+        root.Proof = otherProof;
         (await OutcomesAsync(await caps.DelegateCapabilityAsync(root, _holder, ["read"], inAnHour), _holder))
             .Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
 

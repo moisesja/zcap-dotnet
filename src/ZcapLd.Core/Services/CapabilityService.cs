@@ -123,7 +123,7 @@ public class CapabilityService : ICapabilityService
         // An unreadable parent date would be inherited, or would leave an explicit one unbounded (#185).
         if (parentCapability.Expires is not null && parentCapability.ExpiresAt is null)
             throw new CapabilityValidationException(
-                $"The parent capability's expires {ZcapTimestamps.RequirementMessage}.");
+                $"The parent capability's expires {ZcapTimestamps.RequirementMessage}. Reissue the parent with such a date.");
         // Every verifier path refuses a chain with an undated delegation in it (#185). A date on the child helps
         // under a root, which never has one, but not under a delegated parent that lacks its own.
         if (parentCapability.Expires is null && IsDelegated(parentCapability))

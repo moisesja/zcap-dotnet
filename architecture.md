@@ -300,17 +300,17 @@ would make the capability impossible to revoke.
 Issuance refuses such a capability before it resolves a key. `DelegateCapabilityAsync` uses the `expires` it is
 given, or else the parent's string as written. For a missing or unreadable date it throws in three cases:
 
-- The parent's `expires` cannot be read.
-- The parent is delegated and has no `expires`. A date on the child does not help, so the parent must be reissued.
-  A parent counts as delegated if it has a `parentCapability` or a delegation proof.
-- The parent is a root and no `expires` is given.
+- The parent's `expires` cannot be read. The parent must be reissued.
+- The parent is delegated and has no `expires`. A date on the child does not help, so this parent must be reissued
+  too. A parent counts as delegated if it has a `parentCapability` or a delegation proof.
+- The parent is a root without an `expires`, and none is given.
 
 `SignCapabilityAsync` refuses a capability with a `parentCapability` whose `expires` is missing, and any capability
-whose `expires` cannot be read. It does not look at the parent.
+whose `expires` cannot be read. It does not check the parent's date.
 
-Neither looks at the proofs' dates or further up the chain. A proof set can embed several copies of an ancestor, and
-one bad copy does not decide for the others, so only full verification gives the answer. Verify a parent from
-elsewhere before delegating from it.
+Neither checks the proofs' dates or the dates further up the chain. A proof set can embed several copies of an
+ancestor, and one bad copy does not decide for the others, so only full verification gives the answer. Verify a
+parent from elsewhere before delegating from it.
 
 A proof may carry its own `expires`, which the signature covers and zcap never writes (#176). It is
 compared with the verifier's clock and without skew, as the capability's is, never with the

@@ -48,8 +48,8 @@ public interface ICapabilityService
     /// unchanged, so a child can never drop or widen one.</param>
     /// <returns>The delegated capability</returns>
     /// <exception cref="Exceptions.CapabilityValidationException">The parent uses unsupported content, its
-    /// <c>expires</c> is not an <c>xsd:dateTime</c>, it is delegated and has no <c>expires</c>, or it is a root and
-    /// <paramref name="expires"/> is null (#185).</exception>
+    /// <c>expires</c> is not an <c>xsd:dateTime</c>, it is delegated and has no <c>expires</c>, or it is a root
+    /// without one and <paramref name="expires"/> is null (#185).</exception>
     Task<Capability> DelegateCapabilityAsync(
         Capability parentCapability,
         ControllerSet newController,
