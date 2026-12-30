@@ -6,6 +6,12 @@ namespace ZcapLd.Core.Services;
 /// <summary>
 /// Service for verifying ZCAP-LD capabilities and invocations
 /// </summary>
+/// <remarks>
+/// Every method refuses a capability or document that needs more canonicalization work than the limit allows,
+/// before it resolves a key: <see cref="VerificationOutcome.MalformedCapability"/>, or <c>false</c> from a method
+/// that returns a <see cref="bool"/>. A smaller one still costs CPU time before its signature is checked, so
+/// limit the size and the rate of requests in front of this service.
+/// </remarks>
 public interface IVerificationService
 {
     /// <summary>
@@ -183,13 +189,21 @@ public interface IVerificationService
     /// <remarks>
     /// <b>Fail-closed:</b> any structural mismatch (wrong <c>proofPurpose</c>/<c>capabilityAction</c>,
     /// wrong capability binding, body/proof inconsistency), an invalid signature, an unauthorized
-    /// signer, a replayed request, or any infrastructure error (DID resolution, network, crypto)
+    /// signer, or any infrastructure error (DID resolution, network, crypto)
     /// returns <c>false</c>. Unsupported caveats remain rejected on this path.
     /// The recorded <c>RevokedBy</c> is the authenticated verification method's bare DID,
     /// never a caller-asserted identity. Reason and metadata are signed but informational.
-    /// Replay protection keys on the request's <c>id</c>; mint a fresh ID for each request.
-    /// Storage precedes nonce consumption so a failed store write can be retried. A false
-    /// result from the subsequent replay check does not roll back a completed write.
+    /// <para>
+    /// <b>True means that the capability is revoked and recorded, not that this request was used for the first
+    /// time.</b> Do not take it as proof of first use, for example to count revocations or to start something that
+    /// must happen once. Replay protection keys on the request's <c>id</c>; mint a fresh ID for each request. A
+    /// request that has returned <c>true</c> returns <c>false</c> when it is sent to this verifier again, or to one
+    /// that shares its nonce store, with one exception: it returns <c>true</c> again if its own write or its nonce
+    /// store call takes so long that the store has forgotten the first use by then. The verifier dates the end of that
+    /// entry at least a minute after the request's date stops being accepted; the store applies it by its own clock.
+    /// Storage precedes nonce consumption so a failed store write can be retried. A false result from the subsequent
+    /// replay check does not roll back a completed write.
+    /// </para>
     /// <para>
     /// Authorization still requires a valid chain: a capability that is already expired or has a revoked
     /// ancestor is already inert and cannot be explicitly revoked. One that is itself revoked can be revoked
@@ -260,8 +274,10 @@ public interface IVerificationService
     /// </remarks>
     /// <param name="capability">The capability to revoke, with its full delegation chain.</param>
     /// <param name="signedRevocation">The signed request from <see cref="ISigningService.SignRevocationAsync"/>.</param>
-    /// <returns>True if authenticated, authorized, fresh, recorded for every chain on which the capability
-    /// could still verify, by this call or before it, and not replayed; otherwise false.</returns>
+    /// <returns>True if the request is authenticated, authorized and fresh, and the capability is recorded as
+    /// revoked, by this call or before it, for every chain on which it could still verify. Not proof that the request
+    /// was used for the first time: see the remarks. Otherwise false, which is also the answer to a replay, with the
+    /// exception described there.</returns>
     /// <exception cref="ArgumentNullException">Capability or signedRevocation is null.</exception>
     Task<bool> RevokeCapabilityAsync(Capability capability, Invocation signedRevocation);
 
@@ -284,7 +300,8 @@ public interface IVerificationService
     /// from request input, or a root-shaped request naming the caller as controller revokes the root (#155).
     /// </para>
     /// All authentication, authorization, replay and audit semantics of
-    /// <see cref="RevokeCapabilityAsync(Capability, Invocation)"/> apply.
+    /// <see cref="RevokeCapabilityAsync(Capability, Invocation)"/> apply, so true is not proof that the request was
+    /// used for the first time here either.
     /// </summary>
     /// <param name="capability">The capability to revoke, with its full delegation chain (for authorization).</param>
     /// <param name="signedRevocation">The signed revocation request (from <see cref="ISigningService.SignRevocationAsync"/>).</param>
@@ -315,7 +332,21 @@ public interface IVerificationService
     /// (this binding prevents a confused-deputy replay of an invocation signed over a different
     /// capability). See <see cref="VerifyCapabilityInvocationDetailedAsync(JsonObject, string, IReadOnlyCollection{string}, IReadOnlyCollection{string}, Capability)"/>
     /// for structured results and root pinning.
+    /// <para>
+    /// The document's <c>id</c> is the replay nonce, and must be the only node in the signed statements that
+    /// no other node refers to.
+    /// </para>
     /// </summary>
+    /// <remarks>
+    /// The signature covers the document's statements, not its JSON. After <c>Valid</c>, a member at the top
+    /// level that has a value is a signed statement about <c>id</c>, in the vocabulary of the presented
+    /// <c>@context</c>. Nothing else about the layout is signed. Whoever relays the document can move a
+    /// member out of sight (<c>@included</c>, <c>@nest</c>), add one without a value (<see langword="null"/>,
+    /// <c>[]</c>, <c>[null]</c>, an empty <c>@set</c>), reorder or repeat array items, and rename members
+    /// through another <c>@context</c>, also one inside a nested object. An application that acts on the
+    /// body must therefore refuse a document that lacks a member it needs, compare <c>@context</c> with the
+    /// one its clients send, and refuse a nested <c>@context</c>. Otherwise rely on the action and target only.
+    /// </remarks>
     Task<bool> VerifyCapabilityInvocationAsync(
         JsonObject securedDocument, string expectedAction, IReadOnlyCollection<string> expectedTargets);
 

@@ -29,7 +29,7 @@ fields. A private vocabulary would not establish enforcement by other stacks.
 | Proof sets | One proof object or an array; at least one valid delegation proof. Unsupported caveats are screened across all proof-set members. | `MultiProofVerificationTests`, `CapabilityProfileTests` |
 | Ancestors | `[rootId]` at first hop; deeper chains use `[rootId, ...ancestorIds, {immediateParent}]`. Reject duplicate IDs and inconsistent embedding. | `DelegatedInvocationComplianceTests`, `VerificationServiceTests` |
 | Root resolution | Explicit trusted root or `IRootCapabilityResolver`. Root is never embedded as a delegated ancestor. | `CapabilityChainShapeTests` |
-| Chain bound | Limit work while walking chains; maximum length 10. | `VerificationServiceTests` |
+| Chain and work bounds | Maximum length 10. Canonicalization work is limited per capability and per document, before any key is resolved; a chain of ten with 280 actions in each delegation verifies. | `VerificationServiceTests`, `CanonicalizationBudgetTests` |
 | Cryptography | RDFC-1.0 with Ed25519Signature2020 or EcdsaSecp256r1Signature2019, via DataProofs/NetCrypto. Hash proof options first, document second. | `ProofGoldenVectorTests`, `CanonicalizationGoldenVectorTests`, `P256EndToEndTests`, `interop/run-interop.sh` |
 
 The v0.4 examples use `DataIntegrityProof` / `eddsa-jcs-2022`; examples alone do
@@ -70,6 +70,11 @@ and optionally expected root IDs; mismatches fail closed. The application
 context must include zcap/v1 and the proof suite context before the signature is
 trusted. The convenience `Invocation` envelope is a separate in-stack format.
 
+The document's `id` is the replay nonce. It must be the only node in the signed statements that no
+other node refers to. Otherwise signing throws `CapabilityValidationException` before the key is used, and
+verification returns `MalformedCapability` (`DataIntegrityDocumentIdTests`).
+Within the body, only statements are signed, not their layout.
+
 Freshness, controller authorization, signature validity, native restrictions,
 revocation and nonce replay checks apply. Every `created` and `expires` is read as an
 `xsd:dateTime`, and without an offset as UTC. A string in any other form, such as a date or a
@@ -79,7 +84,8 @@ also allows the year 0000, years without four digits, the hour 24 and instants o
 years 0001 to 9999 (once rounded to 100 ns), which this library refuses.
 
 Invocation `created` must be within the nonce window, and no more than the configured skew in
-the future. Delegation proofs are durable and have no lower freshness bound. Any proof's own
+the future. A used id is remembered for longer than its date is accepted, and the date's age is read
+again after the lookups. Delegation proofs are durable and have no lower freshness bound. Any proof's own
 `expires`, when present, must be a string with a date that has not passed on the verifier's
 clock.
 
@@ -89,7 +95,8 @@ whose key can never resolve and reports a resolver failure as `CouldNotVerify` (
 
 Evidence: `DataIntegrityInvocationTests`, `DelegatedInvocationComplianceTests`,
 `VerificationServiceFreshnessTests`, `VerificationServiceReplayTests`,
-`ProofExpiryTests` and interop checks 7–12. HTTP-signature transport is not implemented by this library and not planned (#119, closed as won't fix).
+`ProofExpiryTests`, `DataIntegrityDocumentIdTests`, `NonceLifetimeTests`, `InMemoryNonceStoreTests`
+and interop checks 7–12. HTTP-signature transport is not implemented by this library and not planned (#119, closed as won't fix).
 
 ## Unsupported caveats and security regression contract (#149)
 
@@ -159,7 +166,8 @@ embedded parents (`VerificationServiceRevocationScopeTests`). A capability whose
 several chains is revoked on each one the revoker may revoke, and success is reported only
 when none is left on which it verifies (`RevocationOfEveryChainTests`), or could verify once a
 failed lookup works again (`UncheckedCoSignerRevocationTests`) or in another spelling of the
-same signed statements (`RespelledProofRevocationTests`). The spec defines no result for
+same signed statements (`RespelledProofRevocationTests`). Success is not proof that the request was
+used for the first time (`NonceLifetimeTests`). The spec defines no result for
 a revocation that is only partly possible. See
 [Revocation scope](../architecture.md#revocation-scope).
 

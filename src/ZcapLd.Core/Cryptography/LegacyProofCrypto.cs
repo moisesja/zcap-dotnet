@@ -97,6 +97,17 @@ internal sealed class LegacyProofCrypto
         return suite.VerifyProof(document, diProof, publicKey).Verified;
     }
 
+    /// <summary>
+    /// True when the statements a signature over <paramref name="documentWithoutProof"/> covers make
+    /// <paramref name="id"/> the document's only root (see <see cref="SignedDocumentRoot"/>). Checks no
+    /// signature and canonicalizes the document once more, so the order matters. A verifier calls it with the same
+    /// arguments after <see cref="Verify"/> has succeeded: it then reads signed statements, and an unsigned document
+    /// costs no second canonicalization. A signer calls it before it uses the key, because the answer needs no
+    /// signature.
+    /// </summary>
+    public bool IsDocumentRoot(object documentWithoutProof, Proof proof, string id)
+        => SignedDocumentRoot.Is(id, _rdfCanonicalizer.CanonicalizeJsonLd(BuildDocumentElement(documentWithoutProof, proof)));
+
     private ICryptosuite? Resolve(string? proofType)
     {
         if (string.IsNullOrEmpty(proofType))
@@ -205,7 +216,8 @@ internal sealed class LegacyProofCrypto
 /// Adapts a ZCAP <see cref="IDidSigner"/> to the NetCrypto <see cref="ISigner"/> the DataProofs
 /// cryptosuites consume. Sign-only: the legacy suites build the signing input and call
 /// <see cref="SignAsync"/>. Reshapes the S-03 signer-type guard — the signer's declared signature
-/// type must match the suite's proof type.
+/// type must match the suite's proof type. <c>beforeSigning</c> runs once the suite has accepted the document
+/// and the proof, and before the signer is called; it throws to refuse.
 /// </summary>
 internal sealed class DidSignerAdapter : ISigner
 {
@@ -213,14 +225,17 @@ internal sealed class DidSignerAdapter : ISigner
     private readonly string _did;
     private readonly string _expectedProofType;
     private readonly byte[] _publicKey;
+    private readonly Action? _beforeSigning;
 
-    public DidSignerAdapter(IDidSigner signer, string did, KeyType keyType, string expectedProofType, byte[] publicKey)
+    public DidSignerAdapter(
+        IDidSigner signer, string did, KeyType keyType, string expectedProofType, byte[] publicKey, Action? beforeSigning = null)
     {
         _signer = signer ?? throw new ArgumentNullException(nameof(signer));
         _did = did ?? throw new ArgumentNullException(nameof(did));
         _expectedProofType = expectedProofType ?? throw new ArgumentNullException(nameof(expectedProofType));
         _publicKey = publicKey ?? throw new ArgumentNullException(nameof(publicKey));
         KeyType = keyType;
+        _beforeSigning = beforeSigning;
     }
 
     public KeyType KeyType { get; }
@@ -231,6 +246,7 @@ internal sealed class DidSignerAdapter : ISigner
 
     public async Task<byte[]> SignAsync(ReadOnlyMemory<byte> data, CancellationToken ct = default)
     {
+        _beforeSigning?.Invoke();
         var result = await _signer.SignAsync(_did, data.ToArray()).ConfigureAwait(false);
 
         // S-03 guard (reshaped from SigningService.ValidateSignatureType): a misconfigured signer

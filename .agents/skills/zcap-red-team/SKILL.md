@@ -35,6 +35,8 @@ decide.
 - Swap positions: where a capability describes a second capability that refers back to it, write the second at the top
   and nest the first.
 - Put `@context` on a proof, or leave a required context off the document.
+- Put another node of the signed graph on top: `@included`, `@reverse`, and a reference cycle, which needs no keyword.
+  Compare canonical bytes first; if they match, only zcap's own check can refuse it.
 
 **Identifiers**
 - Ids and targets with `[`, `]`, a second `#`, spaces, non-ASCII, encoded or literal dot segments, a default port,
@@ -61,7 +63,9 @@ decide.
 
 **Invocation and revocation**
 - Replay the request at another target, action, root or verifier (confused deputy).
-- Replay after the nonce expires, with `created` at each edge of the window and in the future.
+- Replay after the nonce expires, with `created` at each edge of the window and in the future. Do the same with each
+  lookup, and the store itself, slower than the time that is left, and with a proof's own `expires`. For a revocation,
+  look at what was recorded and not only at the answer.
 - Dates .NET reads but XSD does not (a time alone, a date alone, a space for the `T`, a month name) in the capability's
   `expires`, a proof's `created` and a proof's own `expires`, at the leaf, on an ancestor and on one co-signer. Look
   for a path that skips a date it cannot read. Such a capability must stay revocable.
@@ -79,6 +83,9 @@ decide.
 - A duplicate key at the top level and nested, `[]`, `{}`, `null` members, wrong JSON types, a lone surrogate, an
   oversized body, nesting past the limit.
 - The largest valid chain with array-form proofs, which must still verify.
+- Input whose cost grows faster than its size: measure CPU time at two sizes, on every path, with one proof and with
+  sixteen.
+- Long and distinct strings, to see what a cache keeps.
 
 **Faults**
 - A resolver, store or handler that throws, times out or returns something unrelated. Expect a denial, and a fault for

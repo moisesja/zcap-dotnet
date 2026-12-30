@@ -29,7 +29,8 @@ rules below are the ones past changes broke.
 
 - **Only signed fields.** RDFC signs what the active context defines. It drops undefined terms and malformed
   IRIs and rewrites other IRIs. For every field the verifier reads, make the context define it, refuse the
-  input otherwise, and add a test that edits the field after signing.
+  input otherwise, and add a test that edits the field after signing. It signs statements, not layout: before you
+  read a value because of where it sits, such as the top-level `id`, show that the statements fix that position.
 - **Shape is not authentication.** A `verificationMethod` read from an unverified proof is attacker input, even
   when the prefix, parent id and embedding are all consistent. Take a delegator or a revocation scope only from
   a proof that verified, on a link whose parent controller authorized the key, up to a trusted root. For each
@@ -46,7 +47,7 @@ Within the 16-candidate search limit, a proof that fails to verify must never ve
 whole pipeline: parse, authenticate, check revocation, apply policy. The rule holds at every recursion depth, and
 three review rounds each found it one level short.
 
-Two limits on the rule are deliberate, so keep both:
+Three limits on the rule are deliberate, so keep them:
 
 - **The search is bounded.** The chain walk tries at most `MaxChainCandidates` (16) chains, so it refuses a genuine
   proof in 17th place, and `ManyJunkProofs_StopAtTheCandidateLimit` requires that. The standalone path tries every
@@ -55,6 +56,8 @@ Two limits on the rule are deliberate, so keep both:
   the verifier does.
 - **Unsupported content refuses the whole capability.** `CapabilityProfile` runs before the candidates and refuses
   unsupported vocabulary, a proof's own `@context` or an unbindable `verificationMethod` in any proof-set member.
+- **Every proof counts towards the work limit.** Added proofs can push a capability over it. A copy without them still
+  verifies.
 
 Look for:
 
@@ -82,6 +85,13 @@ stage.
   throw. Add a test that loads it through the production path and signs end to end.
 - **Size work limits for the largest valid input:** a ten-entry chain, array-form proofs, long action lists.
   Report an exhausted limit separately from unsupported vocabulary.
+- **Count work, not size.** A new member, term, context or canonicalization needs a charge in
+  `CanonicalizationBudget`. A check that canonicalizes comes after the cheaper ones, and a second walk over the same
+  proofs repeats their cost.
+- **Read a time again after a wait.** A date that was checked before a lookup or a store call may have passed when the
+  answer comes. Check it again before you rely on it, and decide what happens if it passed.
+- **Finish every check that needs no signature before you call `IDidSigner`.** It may be a remote and audited key
+  service. Count its calls in the test of the refusal.
 
 ## Keeping the contract true
 

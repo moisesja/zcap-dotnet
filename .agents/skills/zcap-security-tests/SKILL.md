@@ -36,6 +36,8 @@ refused the input. Most review findings on this repo's tests were that.
   outcome, then test tampering separately.
 - **Proof sets:** put the bad proof first and last, repeat one level deeper, and include an all-bad case that fails.
 - **Rate limits:** hold an injected clock still, alternate the holder's signed timestamps, then advance the clock.
+- **Counting:** count the work itself, not a step in front of it: a key lookup does not show a second check with the same
+  key. When exactly one caller may win, require exactly one, because "not more than one" also passes when none does.
 - **Cancellation:** use a token that is really cancelled. For a timeout, use a real `HttpClient` with a short `Timeout`.
 
 ## Fixture traps

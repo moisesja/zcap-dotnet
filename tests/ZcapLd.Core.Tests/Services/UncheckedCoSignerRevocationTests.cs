@@ -21,6 +21,12 @@ public class UncheckedCoSignerRevocationTests
 {
     private const int Limit = VerificationService.MaxChainCandidates;
 
+    /// <summary>
+    /// Proofs added to one leaf to show that a cost does not grow with their number. A little under the most
+    /// that <see cref="CanonicalizationBudget"/> accepts, and <see cref="AssertWithinTheWorkLimit"/> keeps it so.
+    /// </summary>
+    private const int ManyProofs = 180;
+
     private readonly InMemoryDidProvider _dids = new();
     private readonly SigningService _signing;
     private readonly CapabilityService _caps;
@@ -1002,26 +1008,26 @@ public class UncheckedCoSignerRevocationTests
     [InlineData(false)]
     public async Task ManyRecordedDelegators_CostOneReadEach(bool oneIsMissing)
     {
-        const int Recorded = 300;
         var leaf = await CoSignedAsync();
         var store = new CountingStore();
         var service = new RevocationService(store);
         var verifier = new VerificationService(_keys, service, _nonces, nonceWindow: null, logger: _log,
             relationshipResolver: _controllers, rootResolver: _roots);
-        var others = Enumerable.Range(0, Recorded).Select(i => $"did:web:recorded-{i}.example").ToList();
+        var others = Enumerable.Range(0, ManyProofs).Select(i => $"did:web:recorded-{i}.example").ToList();
         foreach (var did in others)
             await service.RevokeAsync(new RevocationRequest
             {
                 CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(did), RevokedBy = "did:example:operator"
             });
-        if (oneIsMissing) others.Insert(Recorded / 2, "did:web:missing.example");
+        if (oneIsMissing) others.Insert(ManyProofs / 2, "did:web:missing.example");
         var copy = With(leaf.Capability, [leaf.AliceProof, .. others.Select(did => Junk(leaf, did))]);
+        AssertWithinTheWorkLimit(copy);
         var request = await RequestAsync(copy, leaf.Alice);
         store.Reads = 0;
 
         (await verifier.RevokeCapabilityAsync(copy, request)).Should().Be(!oneIsMissing);
 
-        store.Reads.Should().BeInRange(Recorded, Recorded + 3 * Limit);
+        store.Reads.Should().BeInRange(ManyProofs, ManyProofs + 3 * Limit);
         if (oneIsMissing)
             Warnings.Should().ContainSingle().Which.Should().Contain("did:web:missing.example").And.NotContain("did:web:recorded");
         else
@@ -1065,14 +1071,16 @@ public class UncheckedCoSignerRevocationTests
         {
             CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Delegated(leaf.Bob), RevokedBy = "did:example:operator",
         });
-        var junk = Enumerable.Range(0, 1000).Select(i => manyNames ? Junk(leaf, $"did:web:junk-{i}.example") : leaf.BobProof);
+        var junk = Enumerable.Range(0, ManyProofs).Select(i => manyNames ? Junk(leaf, $"did:web:junk-{i}.example") : leaf.BobProof);
         var copy = With(leaf.Capability, [leaf.AliceProof, .. junk]);
+        AssertWithinTheWorkLimit(copy);
         var request = await RequestAsync(copy, leaf.Alice);
         store.Reads = 0;
 
         (await verifier.RevokeCapabilityAsync(copy, request)).Should().Be(!manyNames);
 
         store.Reads.Should().BeLessThan(5 * Limit);
+        if (manyNames) store.Reads.Should().BeGreaterThan(Limit, "control: the reads began");
     }
 
     // This verifier refuses the proof for good, but a verifier with a slower clock, or a 6.x one that shares the
@@ -1291,14 +1299,18 @@ public class UncheckedCoSignerRevocationTests
         {
             CapabilityId = leaf.Capability.Id, Scope = RevocationScope.Unscoped, RevokedBy = "did:example:operator",
         });
-        var junk = Enumerable.Range(0, 200).Select(i => Junk(leaf, $"did:web:junk-{i}.example"));
+        var copy = With(leaf.Capability,
+            [leaf.AliceProof, .. Enumerable.Range(0, ManyProofs).Select(i => Junk(leaf, $"did:web:junk-{i}.example"))]);
+        AssertWithinTheWorkLimit(copy);
         store.Reads = 0;
 
-        (await verifier.RevokeCapabilityAsync(With(leaf.Capability, [leaf.AliceProof, .. junk]),
-            await RequestAsync(leaf.Capability, leaf.Alice))).Should().BeTrue("the record covers every delegator");
+        (await verifier.RevokeCapabilityAsync(copy, await RequestAsync(leaf.Capability, leaf.Alice))).Should().BeTrue("the record covers every delegator");
 
         store.Reads.Should().BeLessThan(10);
     }
+
+    private static void AssertWithinTheWorkLimit(Capability copy)
+        => CapabilityProfile.GetRejectionReason(copy).Should().BeNull("control: the refusal must not come from the work limit");
 
     private sealed class CountingStore : IRevocationStore
     {
@@ -1421,6 +1433,190 @@ public class UncheckedCoSignerRevocationTests
 
         _log.Entries.Where(entry => entry.Level >= LogLevel.Warning).Should().ContainSingle().Which.Exception.Should().BeOfType<IOException>();
         _nonces.Writes.Should().Be(0);
+    }
+
+    // ─────────────── With the work limit, the age of the request and the end of its nonce entry ───────────────
+
+    /// <summary>Copies of a co-signed leaf that ask for more canonicalization than one capability may.</summary>
+    private static Capability OverTheWorkLimit(Leaf leaf)
+        => With(leaf.Capability, [leaf.AliceProof, leaf.BobProof, .. Enumerable.Range(0, 300).Select(i => Junk(leaf, $"did:web:junk-{i}.example"))]);
+
+    [Fact(DisplayName = "A capability over the work limit is refused before any lookup, and the copy without the extra proofs can be revoked")]
+    public async Task OverTheWorkLimit_IsRefusedBeforeAnyLookup()
+    {
+        var leaf = await CoSignedAsync(deep: true);
+        var copy = OverTheWorkLimit(leaf);
+
+        (await RevokeAsync(copy, leaf.Alice)).Should().BeFalse();
+
+        AssertNothingWasAsked();
+        _log.Entries.Should().ContainSingle().Which.Message.Should().Contain(CanonicalizationBudget.LimitMessage);
+        _log.Entries.Single().Level.Should().Be(LogLevel.Debug, "anyone can send this");
+        (await RevokeAsync(leaf.Both(), leaf.Alice)).Should().BeTrue();
+    }
+
+    [Fact(DisplayName = "The capability inside the revocation request has the same work limit")]
+    public async Task RequestThatEmbedsMoreThanTheWorkLimit_IsRefusedBeforeAnyLookup()
+    {
+        var leaf = await CoSignedAsync(deep: true);
+        var request = await RequestAsync(leaf.Capability, leaf.Alice);
+        request.Capability = InvocationCapability.FromCapability(OverTheWorkLimit(leaf));
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse();
+
+        AssertNothingWasAsked();
+    }
+
+    private void AssertNothingWasAsked()
+    {
+        _keys.KeyLookups.Should().BeEmpty();
+        _controllers.Asked.Should().BeEmpty();
+        _roots.Asked.Should().BeEmpty();
+        _nonces.Writes.Should().Be(0);
+    }
+
+    // The second search reads another copy of the capability, which is charged again.
+    [Theory(DisplayName = "A capability at the work limit can be revoked in a copy that needs the second search")]
+    [InlineData("respelled")]
+    [InlineData("expired")]
+    [InlineData("unreadable")]
+    public async Task AtTheWorkLimit_TheSecondSearchStillRevokes(string shape)
+    {
+        var (owner, holder) = (_dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var actions = Enumerable.Range(0, shape == "respelled" ? 980 : 490).Select(i => $"a{i}").ToArray();
+        var leaf = await _caps.DelegateCapabilityAsync(await RootAsync(owner), holder, actions, DateTime.UtcNow.AddDays(1));
+        var copy = CapabilityJson.Edit(leaf, json =>
+        {
+            if (shape == "respelled")
+            {
+                json["allowedAction"]!.AsArray().Add(null);
+                return;
+            }
+
+            var second = json["proof"]!.DeepClone();
+            second["expires"] = shape == "expired" ? "2020-01-01T00:00:00Z" : "soon";
+            json["proof"] = new System.Text.Json.Nodes.JsonArray(json["proof"]!.DeepClone(), second);
+        });
+        AssertWithinTheWorkLimit(copy);
+
+        (await RevokeAsync(copy, owner)).Should().BeTrue();
+
+        (await OutcomeAsync(leaf)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    // Each signature check canonicalizes the capability again, so their number is part of the work limit.
+    [Theory(DisplayName = "A revocation checks the signature of each proof at most twice, however many search it")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EachSignature_IsCheckedAtMostTwice(bool searchTwice)
+    {
+        var others = Enumerable.Range(0, 2 * Limit).Select(_ => _dids.GenerateDidKey()).ToArray();
+        var leaf = await CoSignedAsync(deep: true, others);
+        var proofs = new List<Proof> { leaf.AliceProof, leaf.BobProof };
+        foreach (var signer in others)
+            proofs.Add(await SignAsync(leaf.Capability, signer, leaf.AliceProof.CapabilityChain!));
+        if (searchTwice)
+            await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof);
+        // Proofs that do not verify come first, so every search meets them: listed controllers signed them for another
+        // capability. The genuine proofs of the same controllers come last, where only the pass after the searches is.
+        var another = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(leaf.Capability);
+        another.Controller = leaf.Alice;
+        for (var i = 0; i < 4; i++)
+            proofs.Insert(0, await SignAsync(another, others[^(i + 1)], leaf.AliceProof.CapabilityChain!));
+        var copy = With(leaf.Capability, [.. proofs]);
+        AssertWithinTheWorkLimit(copy);
+        var suite = CountingCryptosuite.Install(_verifier, leaf.AliceProof.Type);
+
+        (await RevokeAsync(copy, leaf.Holder)).Should().BeTrue();
+
+        foreach (var signer in others.Append(leaf.Alice).Append(leaf.Bob))
+            (await RecordAsync(copy, signer)).Should().NotBeNull();
+        var checks = suite.Checked.GroupBy(proofValue => proofValue).ToDictionary(group => group.Key, group => group.Count());
+        checks.Keys.Should().Contain(copy.Proof!.Values.Select(proof => proof.ProofValue!))
+            .And.HaveCount(proofs.Count + 2, "every proof of the capability, the holder's request, and the proof of the parent");
+        checks.Values.Should().OnlyContain(count => count <= (searchTwice ? 2 : 1));
+    }
+
+    [Fact(DisplayName = "A capability over the work limit can be revoked in parts, with a new request for each part")]
+    public async Task OverTheWorkLimit_InParts_NeedsANewRequestForEachPart()
+    {
+        var (alice, bob, holder) = (_dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var root = await RootAsync(alice, bob);
+        var actions = Enumerable.Range(0, 900).Select(i => $"a{i}").ToArray();
+        var capability = await _caps.DelegateCapabilityAsync(root, holder, actions, DateTime.UtcNow.AddDays(1), alice);
+        var leaf = new Leaf(capability, alice, bob, holder, capability.Proof!.Primary, await SignAsync(capability, bob, [root.Id]));
+        CapabilityProfile.GetRejectionReason(leaf.Both()).Should().Be(CanonicalizationBudget.LimitMessage, "control");
+        var request = await RequestAsync(capability, alice);
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse("it is over the limit");
+        _nonces.Writes.Should().Be(0, "a refused request stays usable");
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeTrue();
+        (await RecordAsync(capability, bob)).Should().BeNull();
+
+        (await _verifier.RevokeCapabilityAsync(leaf.BobOnly, request)).Should().BeFalse("the first part used the request");
+        (await RecordAsync(capability, bob)).Should().NotBeNull("the answer is about the request, and the record is written before it");
+        (await RevokeAsync(leaf.BobOnly, alice)).Should().BeTrue("a new request for the second part");
+
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
+    // The records are written before the nonce is used, so only its dates keep an old request from writing.
+    [Theory(DisplayName = "A request whose date passes during either search records nothing for any co-signer")]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RequestThatEndsDuringASearch_RecordsNothing(bool inTheSecondSearch, bool byItsOwnExpires)
+    {
+        var leaf = await CoSignedAsync();
+        if (inTheSecondSearch)
+            await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof); // the first search does not look its key up
+        var end = DateTime.UtcNow + TimeSpan.FromSeconds(4);
+        var request = await _signing.SignRevocationAsync(leaf.Capability.Id, leaf.Holder, leaf.Capability.InvocationTarget,
+            reason: null, metadata: null, createdOverride: byItsOwnExpires ? null : end - VerificationService.DefaultNonceWindow);
+        if (byItsOwnExpires)
+            await ProofMemberSigner.ResignAsync(_dids, request, leaf.Holder, "expires",
+                JsonSerializer.SerializeToElement(ZcapTimestamps.Format(end)));
+        var tooOld = end + TimeSpan.FromMilliseconds(100);
+        var aged = false;
+        _keys.Failures[leaf.Bob] = async () =>
+        {
+            aged |= DateTime.UtcNow < tooOld;
+            while (tooOld - DateTime.UtcNow is { Ticks: > 0 } left)
+                await Task.Delay(left + TimeSpan.FromMilliseconds(1));
+            return await _dids.ResolvePublicKeyAsync(leaf.BobProof.VerificationMethod);
+        };
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse();
+
+        aged.Should().BeTrue("control: the request was accepted, and Alice's chain verified, before the slow lookup");
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().BeNull();
+        (await RecordAsync(leaf.Capability, leaf.Bob)).Should().BeNull();
+        _nonces.Writes.Should().Be(0);
+        (await RevokeAsync(leaf.Both(), leaf.Holder)).Should().BeTrue("control: a new request records both");
+        (await RecordAsync(leaf.Capability, leaf.Alice)).Should().NotBeNull();
+        (await RecordAsync(leaf.Capability, leaf.Bob)).Should().NotBeNull();
+    }
+
+    [Fact(DisplayName = "The request that completes a revocation stays used for as long as its date is accepted")]
+    public async Task RetryThatCompletes_IsUsedUntilItsDateIsRefused()
+    {
+        var leaf = await CoSignedAsync();
+        var created = DateTime.UtcNow.AddSeconds(50); // a client whose clock runs ahead, within the tolerance
+        var request = await _signing.SignRevocationAsync(leaf.Capability.Id, leaf.Alice, leaf.Capability.InvocationTarget,
+            reason: null, metadata: null, createdOverride: created);
+        Break(leaf.Bob, "network");
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse();
+        _nonces.Writes.Should().Be(0, "the request has to stay usable");
+        EndOutage();
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeTrue();
+
+        _nonces.Writes.Should().Be(1);
+        _nonces.LastEnd!.Value.Should().BeAfter(created + VerificationService.DefaultNonceWindow + TimeSpan.FromSeconds(59));
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse("it is used");
+        _nonces.Writes.Should().Be(2, "control: the store refused it, not an earlier check");
     }
 
     private sealed class StoreThatIsDown : IRevocationStore

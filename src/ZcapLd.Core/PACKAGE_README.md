@@ -27,7 +27,8 @@ bool authorized = await verifier.VerifyInvocationAsync(invocation, child, root);
 Supply the root explicitly as above, or configure `IRootCapabilityResolver`.
 For cross-stack invocation use `SignCapabilityInvocationAsync` and
 `VerifyCapabilityInvocationAsync`; the relying party supplies its expected action
-and target. The root is referenced by ID; a delegated invocation embeds the zcap.
+and target. An application document needs an `id` that nothing in it refers back to, at least one
+property, and no second top-level node. The root is referenced by ID; a delegated invocation embeds the zcap.
 
 Every delegated capability must expire. Pass `expires` when you delegate from a root, which has no date to
 inherit; without one, a deeper delegation takes over its parent's. A delegated parent without a date cannot be
@@ -55,7 +56,12 @@ only when chain and invocation verification refuse the presented capability from
 partial revocation, for example when a co-signer's key could not be looked up; the same request
 can then be retried. Replicated verifiers must share authoritative revocation state; there is no
 automatic polling of a URI supplied by a capability holder. `INonceStore` must likewise be
-shared when replay protection spans verifier instances.
+shared when replay protection spans verifier instances. Keep each entry until the `expiresAt` that the
+verifier passes.
+
+A capability or document that needs too much canonicalization work is refused before any key is resolved. What
+fits can still cost seconds of CPU time. Set a body limit and a rate limit in front of the verifier: see
+[the limits](https://github.com/moisesja/zcap-dotnet/blob/main/README.md#limit-requests-before-they-reach-the-verifier).
 
 Revocation records are keyed by the capability id and a `RevocationScope`: the delegator that
 signed the capability (the DID of its delegation proof's verification method, as

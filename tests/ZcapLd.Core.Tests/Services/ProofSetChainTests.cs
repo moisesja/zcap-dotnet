@@ -291,7 +291,7 @@ public class ProofSetChainTests
     [Fact(DisplayName = "Revocation checks each controller once across the verified chains")]
     public async Task Revocation_ChecksEachControllerOnce()
     {
-        var controllers = Enumerable.Range(0, 200).Select(i => $"did:example:controller-{i}").ToArray();
+        var controllers = Enumerable.Range(0, 100).Select(i => $"did:example:controller-{i}").ToArray();
         var (template, chain, bob) = await DeepChainAsync(depth: 6, controllers);
 
         async Task<Counting> Count(int validProofs)
@@ -308,7 +308,7 @@ public class ProofSetChainTests
 
         sixteen.Roots.Should().Be(one.Roots, "the root is resolved once per search however many proofs there are");
         sixteen.Relationships.Should().BeLessThanOrEqualTo(one.Relationships + 15,
-            "each extra valid proof adds one link check, not another pass over 200 controllers");
+            "each extra valid proof adds one link check, not another pass over 100 controllers");
     }
 }
 

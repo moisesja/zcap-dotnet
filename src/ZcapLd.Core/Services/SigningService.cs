@@ -101,6 +101,12 @@ public class SigningService : ISigningService
             ProofValue = string.Empty
         };
 
+        // The verifier charges the capability and its proof together, so check them together before signing.
+        var signed = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
+        signed.Proof = proof;
+        if (!CanonicalizationBudget.Allows(signed))
+            throw new CapabilityValidationException(CanonicalizationBudget.LimitMessage);
+
         var didSigner = CreateLegacySigner(signerDid, resolvedKey, proofType);
         proof.ProofValue = await _legacyProofCrypto.CreateProofValueAsync(
             capabilityWithoutProof, proof, didSigner);
@@ -208,8 +214,12 @@ public class SigningService : ISigningService
     /// <param name="signerDid">The invoking controller's signer.</param>
     /// <param name="applicationDocument">Optional JSON-LD application payload to invoke against. When
     /// <see langword="null"/>, a minimal default request document is generated. A supplied document MUST
-    /// carry an <c>@context</c> containing <c>https://w3id.org/zcap/v1</c> and the signing suite context,
-    /// and MUST expand to a non-empty RDF dataset (e.g. carry an <c>id</c> + an absolute-IRI <c>type</c>).</param>
+    /// carry an <c>@context</c> containing <c>https://w3id.org/zcap/v1</c> and the signing suite context, and
+    /// an <c>id</c> with at least one property (e.g. an absolute-IRI <c>type</c>). The id is the replay nonce,
+    /// so it must be the only node of the document that no other node refers to: a second top-level node
+    /// (<c>@included</c>) or a nested reference back to the id is refused, as the verifier would refuse it.</param>
+    /// <exception cref="CapabilityValidationException">The document's id is not one the signature binds. The signer
+    /// is not called for such a document.</exception>
     public Task<JsonObject> SignCapabilityInvocationAsync(
         InvocationCapability capability,
         string capabilityAction,
@@ -233,7 +243,7 @@ public class SigningService : ISigningService
         DateTime? createdOverride)
     {
         ArgumentNullException.ThrowIfNull(capability);
-        CapabilityProfile.EnsureSupported(capability.EmbeddedCapability, caveats: _caveats);
+        CapabilityProfile.EnsureInvokedSupported(capability, _caveats);
         if (string.IsNullOrEmpty(capabilityAction))
             throw new ArgumentException("Capability action cannot be null or empty", nameof(capabilityAction));
         if (string.IsNullOrEmpty(invocationTarget))
@@ -250,7 +260,8 @@ public class SigningService : ISigningService
         if (!CanonicalIri.IsSignedTarget(invocationTarget))
             throw new CapabilityValidationException($"The invocation target {CanonicalIri.TargetMessage}.");
         var document = BuildInvocationRequestDocument(applicationDocument, suite.ContextUrl);
-        if (!CanonicalIri.IsCanonical(TryGetString(document, "id")))
+        var documentId = TryGetString(document, "id");
+        if (!CanonicalIri.IsCanonical(documentId))
             throw new CapabilityValidationException(
                 $"The invocation document id is the replay nonce and {CanonicalIri.RequirementMessage}.");
 
@@ -267,8 +278,20 @@ public class SigningService : ISigningService
             InvocationTarget = invocationTarget,
             CapabilityAction = capabilityAction,
         };
+        if (CapabilityProfile.GetProofRejectionReason(proof, _caveats) is { } profileReason)
+            throw new CapabilityValidationException(profileReason);
+        if (CanonicalizationBudget.GetRejectionReason(document, proof) is { } budgetReason)
+            throw new CapabilityValidationException(budgetReason);
 
-        var didSigner = CreateLegacySigner(signerDid, resolvedKey, suite.ProofType);
+        // The verifier's own check, so an issuer learns of a document it would refuse here and not there. It is the
+        // last step before the key is used, which may be a remote and audited call. DataProofs has canonicalized the
+        // document and the proof by then, so what it refuses keeps its own exception.
+        var didSigner = CreateLegacySigner(signerDid, resolvedKey, suite.ProofType, beforeSigning: () =>
+        {
+            if (!_legacyProofCrypto.IsDocumentRoot(document, proof, documentId))
+                throw new CapabilityValidationException(
+                    $"The invocation document id is the replay nonce and {SignedDocumentRoot.RequirementMessage}.");
+        });
         proof.ProofValue = await _legacyProofCrypto.CreateProofValueAsync(document, proof, didSigner);
         ConfirmSignature(document, proof, resolvedKey);
 
@@ -280,8 +303,8 @@ public class SigningService : ISigningService
     /// <summary>
     /// Builds the JSON-LD application document a Path-A invocation signs. A supplied document is used
     /// as-is (the caller owns its contents). The generated default carries the zcap + suite contexts and
-    /// an <c>id</c> + absolute-IRI <c>type</c> — both required because the JSON-LD canonicalizer rejects
-    /// a document that expands to an empty RDF dataset (it would otherwise have no triples to sign).
+    /// an <c>id</c> + absolute-IRI <c>type</c> — both required because the signature binds an id only
+    /// through a statement about it: a document that is only an <c>id</c> has no triples to sign.
     /// </summary>
     private static JsonObject BuildInvocationRequestDocument(JsonObject? applicationDocument, string suiteContextUrl)
     {
@@ -307,8 +330,8 @@ public class SigningService : ISigningService
         IReadOnlyDictionary<string, JsonElement>? additionalProperties = null,
         DateTime? createdOverride = null)
     {
-        CapabilityProfile.EnsureSupported(invocation.Capability?.EmbeddedCapability, caveats: _caveats);
-        CapabilityProfile.EnsureSupported(invocation.Proof?.Capability?.EmbeddedCapability, caveats: _caveats);
+        CapabilityProfile.EnsureInvokedSupported(invocation.Capability, _caveats);
+        CapabilityProfile.EnsureInvokedSupported(invocation.Proof?.Capability, _caveats);
         if (!CanonicalIri.IsCanonical(invocation.Id))
             throw new CapabilityValidationException(
                 $"The invocation id is the replay nonce and {CanonicalIri.RequirementMessage}.");
@@ -412,11 +435,13 @@ public class SigningService : ISigningService
         return suite.ContextUrl;
     }
 
-    private DidSignerAdapter CreateLegacySigner(string signerDid, ResolvedKey resolvedKey, string expectedProofType)
+    private DidSignerAdapter CreateLegacySigner(
+        string signerDid, ResolvedKey resolvedKey, string expectedProofType, Action? beforeSigning = null)
         => new(
             _signer,
             signerDid,
             ResolvedKeyTypeMap.ToNetCryptoKeyType(resolvedKey.KeyType),
             expectedProofType,
-            resolvedKey.PublicKeyBytes);
+            resolvedKey.PublicKeyBytes,
+            beforeSigning);
 }

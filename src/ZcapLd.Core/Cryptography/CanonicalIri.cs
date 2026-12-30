@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DataProofsDotnet.Rdfc;
@@ -14,7 +16,7 @@ namespace ZcapLd.Core.Cryptography;
 /// one containing <c>[</c>, <c>]</c> or a second <c>#</c>). DataProofs 1.5.0 refuses to canonicalize
 /// either case, so a signature never covers a respelled IRI. This check runs first, so a string the
 /// verifier compares or keys on is refused with a specific outcome before any cryptography. Rather than
-/// predict the canonicalizer, it asks it, and caches the answer per string.
+/// predict the canonicalizer, it asks it, and caches the answer per string (a long string by its hash).
 /// </summary>
 internal static class CanonicalIri
 {
@@ -31,10 +33,14 @@ internal static class CanonicalIri
         "not; lowercase scheme and host; a path before any query; percent-encode [ and ])";
 
     private const string ProbePredicate = "urn:zcap-dotnet:iri-probe#value";
-    private const int MaxCachedForms = 8192;
+    internal const int MaxCachedAnswers = 8192;
+    internal const int MaxCachedKeyLength = 128;
 
     private static readonly DataProofsDotnet.Rdfc.RdfcDocumentCanonicalizer Probe = new(RdfcContextDocumentLoader.Instance);
-    private static readonly ConcurrentDictionary<string, string?> SignedForms = new(StringComparer.Ordinal);
+    private static readonly ConcurrentDictionary<string, bool> SignedAsWritten = new(StringComparer.Ordinal);
+
+    /// <summary>The cached keys, for tests.</summary>
+    internal static ICollection<string> CachedKeys => SignedAsWritten.Keys;
 
     /// <summary>True when RDFC keeps <paramref name="value"/> in the signed graph (in some form).</summary>
     internal static bool IsBindable([NotNullWhen(true)] string? value)
@@ -50,22 +56,35 @@ internal static class CanonicalIri
     internal static bool IsCanonical([NotNullWhen(true)] string? value)
         => IsBindable(value)
            && string.Equals(new Uri(value, UriKind.Absolute).AbsoluteUri, value, StringComparison.Ordinal)
-           && string.Equals(SignedForm(value), value, StringComparison.Ordinal);
+           && IsSignedAsWritten(value);
 
     /// <summary>
     /// True for an invocation target the signature binds as written. Unlike an id it need not equal
     /// <see cref="Uri.AbsoluteUri"/>: a bare authority (<c>https://example.com</c>) is signed as written.
     /// </summary>
     internal static bool IsSignedTarget([NotNullWhen(true)] string? value)
-        => IsBindable(value) && string.Equals(SignedForm(value), value, StringComparison.Ordinal);
+        => IsBindable(value) && IsSignedAsWritten(value);
+
+    private static bool IsSignedAsWritten(string value)
+    {
+        // The strings come from requests, so the cache may not keep long ones. No key stands for two values:
+        // a cached value is an absolute IRI and has a colon, and a hash in hex has none.
+        var key = value.Length <= MaxCachedKeyLength
+            ? value
+            : Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(value.AsSpan())));
+        if (SignedAsWritten.TryGetValue(key, out var cached))
+            return cached;
+
+        var answer = string.Equals(SignedForm(value), value, StringComparison.Ordinal);
+        if (SignedAsWritten.Count >= MaxCachedAnswers)
+            SignedAsWritten.Clear();
+        SignedAsWritten[key] = answer;
+        return answer;
+    }
 
     /// <summary>The IRI RDFC signs for <paramref name="value"/> as subject and object, or null if those differ or it is refused.</summary>
     private static string? SignedForm(string value)
     {
-        if (SignedForms.TryGetValue(value, out var cached))
-            return cached;
-
-        string? form = null;
         try
         {
             // Through zcap's metadata rather than the serializer's reflection defaults, so the probe also
@@ -85,17 +104,14 @@ internal static class CanonicalIri
             {
                 var subject = nquads[1..split];
                 var obj = nquads[(split + middle.Length)..^4];
-                form = string.Equals(subject, obj, StringComparison.Ordinal) ? subject : null;
+                return string.Equals(subject, obj, StringComparison.Ordinal) ? subject : null;
             }
         }
         catch (RdfCanonicalizationException)
         {
-            form = null;
+            // Refused: no form is signed.
         }
 
-        if (SignedForms.Count >= MaxCachedForms)
-            SignedForms.Clear();
-        SignedForms[value] = form;
-        return form;
+        return null;
     }
 }
