@@ -12,7 +12,8 @@ public interface IVerificationService
     /// Verifies the soundness of a delegated capability's <b>single delegation link</b>: its proof
     /// signature, that the signer is authorized by the embedded immediate parent's controller, that
     /// the proof-chain ancestry has not been revoked, that the child does not exceed the parent
-    /// (attenuation), that the child has not expired, and that the delegation proof's <c>created</c>
+    /// (attenuation), that the child carries a readable <c>expires</c> (#185) that has not passed, and that
+    /// the delegation proof's <c>created</c>
     /// is sound — not future-dated beyond the clock skew, nor present-but-unparseable (Issue #99) — and
     /// that the proof's own <c>expires</c>, if present, is parseable and has not passed (#176). A
     /// root capability is valid iff it carries no proof.
@@ -20,11 +21,11 @@ public interface IVerificationService
     /// This is <b>not</b> a full authorization gate. Revocation records are scoped to the delegator that
     /// signed each capability (#158), so to check the ancestry's revocation this path verifies each
     /// embedded ancestor's delegation proof as a chain link (signature, parent-controller authorization,
-    /// attenuation, expiry of the capability and of the proof) up to the resolved or explicit root before
+    /// attenuation, required <c>expires</c>, expiry of the capability and of the proof) up to the resolved or explicit root before
     /// trusting its delegator, and a
     /// candidate whose ancestry cannot be authenticated fails closed; below the first level a root
     /// resolver or explicit root is therefore required. It does not apply the delegation-time
-    /// (<c>created</c>, Issue #99), expiration-ceiling, required-<c>expires</c> or caveat-policy checks
+    /// (<c>created</c>, Issue #99), expiration-ceiling or caveat-policy checks
     /// to ancestors; those are gated only by the full-chain path. Each delegation proof in a set is
     /// evaluated on its own (link first, then its ancestry), the first to pass wins, and a failing proof
     /// never vetoes another, at the leaf or at any embedded ancestor: an ancestor's proof whose own
@@ -194,7 +195,7 @@ public interface IVerificationService
     /// revoked, or has a revoked ancestor is already inert and cannot be explicitly re-revoked.
     /// This is by design; callers building audit trails must not expect a new record for it.
     /// Revocation exempts expiration ceilings, delegation-created checks, a delegation proof's own
-    /// <c>expires</c> (#176) and missing delegated expiration, but never unsupported vocabulary. The
+    /// <c>expires</c> (#176) and a missing or unreadable delegated expiration, but never unsupported vocabulary. The
     /// request's own proof is not exempt: it is refused past its freshness window or its own
     /// <c>expires</c>. Only null arguments throw; other failures return false.
     /// </para>

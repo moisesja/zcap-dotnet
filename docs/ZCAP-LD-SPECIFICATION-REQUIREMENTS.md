@@ -24,7 +24,7 @@ fields. A private vocabulary would not establish enforcement by other stacks.
 | Area | Specification requirement / library behavior | Evidence |
 | --- | --- | --- |
 | Root | String `@context` = `https://w3id.org/zcap/v1`; URN ID; controller; absolute invocation target. No delegation proof, parent, expiry, actions or caveat. Unknown root fields can additionally be rejected by policy. | `VerificationServiceTests`, `NormativeUnitComplianceTests` |
-| Delegated | Context array beginning with zcap/v1; URI ID and parent reference; controller; target; expiry; delegation proof. Invocations and chain verification require delegated expiry. | `NormativeIntegrationComplianceTests`, `WireFormatTests` |
+| Delegated | Context array beginning with zcap/v1; URI ID and parent reference; controller; target; expiry; delegation proof. Every verification path requires a delegated `expires` that is an `xsd:dateTime`, for each link; revocation does not. Issuance refuses a delegation without one, and delegating from a delegated parent without one, before it signs. | `NormativeIntegrationComplianceTests`, `WireFormatTests`, `StrictTimestampTests` |
 | Controllers | URI string or array. Resolve verification relationships for delegation/invocation rather than relying only on DID string equality. | `MultiControllerAuthorizationTests`, `ControllerDocumentAuthorizationTests` |
 | Proof sets | One proof object or an array; at least one valid delegation proof. Unsupported caveats are screened across all proof-set members. | `MultiProofVerificationTests`, `CapabilityProfileTests` |
 | Ancestors | `[rootId]` at first hop; deeper chains use `[rootId, ...ancestorIds, {immediateParent}]`. Reject duplicate IDs and inconsistent embedding. | `DelegatedInvocationComplianceTests`, `VerificationServiceTests` |
@@ -71,11 +71,17 @@ context must include zcap/v1 and the proof suite context before the signature is
 trusted. The convenience `Invocation` envelope is a separate in-stack format.
 
 Freshness, controller authorization, signature validity, native restrictions,
-revocation and nonce replay checks apply. Invocation `created` must be parseable,
-within the nonce window, and no more than the configured skew in the future.
-Delegation proofs are durable and have no lower freshness bound. Any proof's own
-`expires`, when present, must be a string with a parseable date that has not passed on the
-verifier's clock.
+revocation and nonce replay checks apply. Every `created` and `expires` is read as an
+`xsd:dateTime`, and without an offset as UTC. A string in any other form, such as a date or a
+time alone, is refused (`ZcapTimestampsTests`, `StrictTimestampTests`). An empty delegation
+`created` counts as missing, and the standalone proof check does not read an ancestor's. XSD
+also allows the year 0000, years without four digits, the hour 24 and instants outside the UTC
+years 0001 to 9999 (once rounded to 100 ns), which this library refuses.
+
+Invocation `created` must be within the nonce window, and no more than the configured skew in
+the future. Delegation proofs are durable and have no lower freshness bound. Any proof's own
+`expires`, when present, must be a string with a date that has not passed on the verifier's
+clock.
 
 The spec does not define outcomes for a key that cannot be resolved. This library denies a proof
 whose key can never resolve and reports a resolver failure as `CouldNotVerify` (#179), for invokers

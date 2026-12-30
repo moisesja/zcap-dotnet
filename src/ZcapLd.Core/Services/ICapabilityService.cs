@@ -30,11 +30,14 @@ public interface ICapabilityService
     /// <summary>
     /// Delegates a capability to another controller
     /// </summary>
-    /// <param name="parentCapability">The parent capability to delegate</param>
+    /// <param name="parentCapability">The parent capability to delegate. Its signatures, its proofs' dates and its own
+    /// ancestors' dates are not checked, so verify a parent from elsewhere before delegating from it.</param>
     /// <param name="newController">The controller(s) of the new capability — a single DID
     /// (implicit from <see cref="string"/>) or several (implicit from <c>string[]</c>)</param>
     /// <param name="allowedActions">Actions to delegate (must be subset of parent)</param>
-    /// <param name="expires">Optional expiration time (must not exceed parent)</param>
+    /// <param name="expires">When the new capability expires (must not exceed parent). Null inherits the
+    /// parent's <c>expires</c> exactly as written. A root has none, so pass a value when delegating from one.
+    /// A value does not make up for a delegated parent without its own <c>expires</c>.</param>
     /// <param name="signerDid">Which of the parent's controllers signs the delegation.
     /// Defaults to the parent's first controller; must be one of the parent's controllers.</param>
     /// <param name="invocationTarget">Optional narrower target; defaults to the parent target.
@@ -44,6 +47,9 @@ public interface ICapabilityService
     /// it (<see cref="Caveat.IsAttenuationOf"/>); parent caveats not given here are inherited
     /// unchanged, so a child can never drop or widen one.</param>
     /// <returns>The delegated capability</returns>
+    /// <exception cref="Exceptions.CapabilityValidationException">The parent uses unsupported content, its
+    /// <c>expires</c> is not an <c>xsd:dateTime</c>, it is delegated and has no <c>expires</c>, or it is a root
+    /// without one and <paramref name="expires"/> is null (#185).</exception>
     Task<Capability> DelegateCapabilityAsync(
         Capability parentCapability,
         ControllerSet newController,

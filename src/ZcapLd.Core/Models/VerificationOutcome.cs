@@ -16,7 +16,8 @@ public enum VerificationOutcome
 
     /// <summary>
     /// Structurally invalid input: a missing/empty id, a root capability that carries a delegation
-    /// proof, a malformed root, a non-spec <c>capabilityChain</c> shape, or an invocation whose
+    /// proof, a malformed root, a non-spec <c>capabilityChain</c> shape, a delegated capability whose
+    /// <c>expires</c> is missing or is not an <c>xsd:dateTime</c> (#185), or an invocation whose
     /// body/proof binding (capability reference, action, target, proofPurpose) is inconsistent.
     /// </summary>
     MalformedCapability,

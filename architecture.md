@@ -140,7 +140,7 @@ that routing and URL normalization agree with the authenticated target.
 ## Proof and chain flow
 
 1. Create a root and register it with a trusted root resolver, or pass it explicitly.
-2. Delegate a subset of actions with a bounded expiry and an optional narrower target.
+2. Delegate a subset of actions with a bounded expiry, which a delegation needs, and an optional narrower target.
 3. Build `[rootId]` for the first delegation or
    `[rootId, ...ancestorIds, {immediateParent}]` for deeper delegations.
 4. Sign with an authorized parent controller through `IDidSigner`.
@@ -214,7 +214,8 @@ so it lives on the options.
 
 Timestamps such as `created` and `expires` are stored as the strings that were on the wire, with a parsed
 accessor beside them. Reformatting one through a `DateTime` and a converter would change the signed
-bytes, and a round trip through this library alone would not show it.
+bytes, and a round trip through this library alone would not show it. The accessor is null when the string is
+missing or is not an `xsd:dateTime` (see [Time](#time-revocation-and-replay)).
 
 Two union members keep their `object` types and gain converters: `ContextJsonConverter`
 (`Capability.Context`) and `CapabilityChainJsonConverter` (`Proof.CapabilityChain`), both over
@@ -278,7 +279,38 @@ default); requiring it is optional. It has no lower bound, because a capability 
 ago is valid until it expires. Invocation/revocation `created` is required and also has a lower
 freshness bound, the nonce window, which applies even with `NullNonceStore`. The outcomes are
 separate: `InvalidProofTime` for a delegation's `created`, `StaleProof` for an invocation's, and
-`Expired` for the capability's own `expires`. A timestamp without an offset is read as UTC.
+`Expired` for the capability's own `expires`.
+
+`ZcapTimestamps` is the only parser for these dates, and it reads only the `xsd:dateTime` form that the
+contexts give them (#185): `yyyy-MM-ddTHH:mm:ss`, an optional fraction, and an optional `Z` or `±hh:mm`.
+One without an offset is UTC. The form is checked before .NET parses the string, because .NET fills in a
+missing part from the current date: `23:59:59` would mean today at every check. XSD also has the year 0000,
+years without four digits, the hour 24 and instants outside the UTC years 0001 to 9999 once rounded to 100 ns,
+which .NET cannot read; they are refused. The form also limits seconds to 00 to 59, as XSD 1.1 does, so the
+answer for a leap second never depends on what .NET supports on a host.
+
+A string that cannot be read is refused and never means "no limit". Only `created` on a delegation proof has
+exceptions: an empty string counts as missing, and the standalone path does not check an ancestor's.
+
+A delegated capability whose `expires` is missing or unreadable is `MalformedCapability` on every verification
+path, for each link. The check is in `VerifySingleDelegationProofAsync`, which every path runs, because the
+later comparisons skip a null date. It is not in `CapabilityProfile`, which also runs before a revocation and
+would make the capability impossible to revoke.
+
+Issuance refuses such a capability before it resolves a key. `DelegateCapabilityAsync` uses the `expires` it is
+given, or else the parent's string as written. For a missing or unreadable date it throws in three cases:
+
+- The parent's `expires` cannot be read. The parent must be reissued.
+- The parent is delegated and has no `expires`. A date on the child does not help, so this parent must be reissued
+  too. A parent counts as delegated if it has a `parentCapability` or a delegation proof.
+- The parent is a root without an `expires`, and none is given.
+
+`SignCapabilityAsync` refuses a capability with a `parentCapability` whose `expires` is missing, and any capability
+whose `expires` cannot be read. It does not check the parent's date.
+
+Neither checks the proofs' dates or the dates further up the chain. A proof set can embed several copies of an
+ancestor, and one bad copy does not decide for the others, so only full verification gives the answer. Verify a
+parent from elsewhere before delegating from it.
 
 A proof may carry its own `expires`, which the signature covers and zcap never writes (#176). It is
 compared with the verifier's clock and without skew, as the capability's is, never with the
@@ -321,7 +353,7 @@ The standalone path applies a proof's `expires` to ancestors too, although it sk
 otherwise a co-signer's expired proof would be an unrevoked route around a parent revoked under the
 other co-signer.
 
-Revocation authorization intentionally exempts the expiration ceiling, a missing `expires`, the
+Revocation authorization intentionally exempts the expiration ceiling, a missing or unreadable `expires`, the
 delegation-`created` checks and a delegation proof's own `expires` so removing authority remains
 possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
 skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a

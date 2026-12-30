@@ -17,8 +17,9 @@ public interface ISigningService
     /// <param name="proofPurpose">The purpose of the proof</param>
     /// <param name="capabilityChain">The capability chain for delegation proofs</param>
     /// <returns>The signed proof</returns>
-    /// <exception cref="Exceptions.CapabilityValidationException">The capability uses unsupported content, or
-    /// names its own id in an extension member (#175).</exception>
+    /// <exception cref="Exceptions.CapabilityValidationException">The capability uses unsupported content,
+    /// names its own id in an extension member (#175), has an <c>expires</c> that is not an
+    /// <c>xsd:dateTime</c>, or has a <c>parentCapability</c> but no <c>expires</c> (#185).</exception>
     Task<Proof> SignCapabilityAsync(
         Capability capability,
         string signerDid,

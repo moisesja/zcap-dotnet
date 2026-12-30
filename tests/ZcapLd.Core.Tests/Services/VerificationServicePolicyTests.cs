@@ -167,9 +167,10 @@ public class VerificationServicePolicyTests
         var childDid = _didProvider.GenerateDidKey();
         var root = await TestRoots.CreateAndRegisterRootAsync(
             _capabilityService, _didProvider, rootDid, target, new[] { "read" });
-        // Delegating from the (expiry-less) root without an `expires` argument inherits no expiration.
-        var delegated = await _capabilityService.DelegateCapabilityAsync(root, childDid, new[] { "read" });
-        delegated.ExpiresAt.Should().BeNull("test setup: the delegated zcap must carry no expiration");
+        // zcap refuses to issue one (#185), so sign it the way another stack would.
+        var delegated = await _capabilityService.DelegateCapabilityAsync(root, childDid, new[] { "read" }, DateTime.UtcNow.AddDays(1));
+        delegated.Expires = null;
+        delegated.Proof = await RawProofSigner.SignCapabilityAsync(_didProvider, delegated, rootDid, [root.Id]);
 
         // Default verifier (ceiling policy OFF): rejected as the delegated-`expires` MUST.
         (await CreateVerifier().VerifyCapabilityChainDetailedAsync(delegated, root)).Outcome

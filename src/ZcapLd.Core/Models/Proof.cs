@@ -53,10 +53,9 @@ public class Proof
     public string Type { get; set; } = string.Empty;
 
     /// <summary>
-    /// Timestamp when the proof was created, as the on-the-wire ISO-8601 string.
-    /// Stored verbatim so cross-stack JCS canonicalization sees the same bytes the
-    /// signer wrote — every other Data Integrity verifier JCS-canonicalizes this
-    /// field as an opaque string. Use <see cref="CreatedAt"/> for a parsed DateTime view.
+    /// Timestamp when the proof was created, as the string on the wire, which must be an <c>xsd:dateTime</c>.
+    /// Stored verbatim because the proof covers that exact string. Use <see cref="CreatedAt"/> for a parsed
+    /// DateTime view.
     /// </summary>
     [JsonPropertyName("created")]
     public string? Created { get; set; }
@@ -64,6 +63,7 @@ public class Proof
     /// <summary>
     /// Parsed UTC DateTime view of <see cref="Created"/>. Read-only — assign to
     /// <see cref="Created"/> with a string formatted via <see cref="ZcapTimestamps.Format"/>.
+    /// Null when <see cref="Created"/> is missing or cannot be read (#185).
     /// </summary>
     [JsonIgnore]
     public DateTime? CreatedAt => ZcapTimestamps.ParseOrNull(Created);

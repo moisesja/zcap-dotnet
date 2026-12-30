@@ -75,6 +75,13 @@ public class SigningService : ISigningService
             throw new CapabilityValidationException($"Capability id {CanonicalIri.RequirementMessage}.");
         // Only the capability being issued: parents in the chain that already refer to themselves stay usable.
         CapabilityProfile.EnsureDoesNotNameItself(capability);
+        // Every verifier path refuses a delegation whose `expires` is missing or unreadable, so signing one only
+        // issues a dead capability (#185).
+        if (capability.Expires is null && !string.IsNullOrEmpty(capability.ParentCapability))
+            throw new CapabilityValidationException(
+                $"A delegated capability needs an expires, which {ZcapTimestamps.RequirementMessage}.");
+        if (capability.Expires is not null && capability.ExpiresAt is null)
+            throw new CapabilityValidationException($"Capability expires {ZcapTimestamps.RequirementMessage}.");
         var capabilityWithoutProof = ProofSigningPayloadBuilder.CloneCapabilityWithoutProof(capability);
         var resolvedKey = await _resolver.ResolvePublicKeyAsync(signerDid);
         var suite = ZcapSuiteCatalog.GetByKeyType(resolvedKey.KeyType)

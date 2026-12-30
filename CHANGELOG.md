@@ -14,13 +14,19 @@ unchanged: 6.0.1 and 7.0.0 verify each other's delegations and invocations. A ca
 only in these cases (see Security):
 - It names a did:key outside the base58btc form.
 - It refers to its own id, or nests authority terms, in an extension member.
-- A delegation proof in its chain carries its own `expires` that has passed or is not a timestamp. zcap never
-  writes that member.
+- A date in its chain is not an `xsd:dateTime`: the `expires` of a delegated capability, or the `created` of a
+  delegation proof. Examples are `23:59:59`, `2099-12-31` and `2099-12-31 00:00:00Z`. zcap formats the dates
+  you pass it correctly, but a delegation without a date of its own copied the parent's string.
+- It, or a delegated capability above it, has no `expires`. 6.x issued one when you delegated from a root without
+  a date. Chain verification already refused such a chain, but `VerifyCapabilityProofAsync` did not.
+- A delegation proof in its chain carries its own `expires` that has passed or is not an `xsd:dateTime`. zcap
+  never writes that member.
 
 This is a major release for two reasons. Consumers inherit the major versions of NetCrypto, DataProofsDotnet
 and NetDid, and NetCrypto 2.0.0 removes public types. And some input that 6.0.1 accepted is refused: other
-did:key spellings, some nested objects in a capability, and proofs that are past their own `expires` or carry a
-null member.
+did:key spellings, some nested objects in a capability, dates that are not an `xsd:dateTime`, and proofs that are
+past their own `expires` or carry a null member. Delegating from a root without an `expires` throws, and so does
+delegating from a delegated capability that has none.
 
 ### Security
 
@@ -58,6 +64,71 @@ null member.
     carry it, and revoking only the first id does not stop that copy.
   - 7.0.0 rejects a signed revocation request for a capability it refuses. If 6.x verifiers share the store,
     write [an operator record](docs/REVOCATION-INTEGRATION.md) with `IRevocationService.RevokeAsync` instead.
+- **Only an `xsd:dateTime` is read as a date (#185).** `ZcapTimestamps` also read informal text and filled in what
+  was missing from the current date. A capability signed with `expires: "23:59:59"` therefore ended today at every
+  check, so it never expired, with `EnforceMaxDelegationExpiration` too. And a captured invocation or revocation
+  request with a time-only `created` could be replayed on another day, once its nonce had left the store. 6.0.1
+  is affected; earlier versions were not tested.
+
+  `created` and `expires` must now be `yyyy-MM-ddTHH:mm:ss`, with seconds from 00 to 59, an optional fraction and
+  an optional `Z` or `±hh:mm`. Without an offset the time is still UTC, and every date that is still read means the
+  same instant as before. **This also refuses dates that are clear but have another form**: `2099-12-31`,
+  `2099-12-31 00:00:00Z`, `2099-12-31T00:00Z` and `12/31/2099`. ZCAP v0.4.0 requires an `expires` that is an XSD
+  date-time.
+  - A delegated capability whose `expires` cannot be read is `MalformedCapability`, at the leaf and for every
+    embedded ancestor. A delegation proof with such a `created`, or such an `expires` of its own (#176), is
+    `InvalidProofTime`, an invocation proof is `StaleProof`, and a revocation request is refused. An empty
+    `created` on a delegation proof still counts as missing.
+  - `VerifyCapabilityProofAsync` returned `true` for a delegated capability without an `expires`, or below an
+    ancestor without one. It now returns `false`, and `VerifyCapabilityProofDetailedAsync` reports
+    `MalformedCapability`, as chain verification already did.
+  - **Delegating from a root needs an `expires` argument.** A root has no date to inherit, so without the argument
+    `DelegateCapabilityAsync` signed a capability that chain verification refused. It now throws
+    `CapabilityValidationException` before it resolves a key or signs, even if your own `ISigningService` would
+    have added the date. `SignCapabilityAsync` does the same for a capability with a `parentCapability` and no
+    `expires`. A deeper delegation still inherits its parent's date as written.
+  - **A delegated parent without an `expires` must be reissued.** `DelegateCapabilityAsync` throws for one before it
+    resolves a key, also when you pass `expires`: a date on the child does not make up for the parent's.
+  - An `expires` that cannot be read throws the same exception: `SignCapabilityAsync` for the capability's own, and
+    `DelegateCapabilityAsync` for its parent's. `ValidateCapabilityAsync` returns `false`.
+  - `ZcapTimestamps.Parse` throws `FormatException` for such a value. `ParseOrNull`, `Capability.ExpiresAt` and
+    `Proof.CreatedAt` return null, which means "unreadable", not "no limit".
+
+  To migrate, look for two things in your stored capabilities. A date in another form can only come from another
+  stack, or from application code that set `Expires` itself. 6.x itself issued capabilities without an `expires`.
+  - **Capabilities that no longer verify.** Call `VerifyCapabilityChainDetailedAsync`. The outcome for these dates,
+    or for a missing `expires`, is `MalformedCapability` or `InvalidProofTime`, unless something else fails first,
+    such as an expired parent or another proof of a set. `VerifyCapabilityChainAsync` only returns `false`.
+    Re-delegate the first capability in the chain that has the problem and everything delegated from it, and revoke
+    the old ones. A bad or missing date does not prevent the revocation. Start with the last capability in the
+    chain, because `RevokeCapabilityAsync` returns `false` for one below a revoked capability.
+  - **Every date in another form, and every missing `expires`.** Verification does not find them all. A capability
+    with several proofs is `Valid` through one of them, although another has such a date or embeds a copy of a parent
+    that has one or has no `expires`. So look at the capability, its proofs and every embedded parent. This lists
+    each `created` and `expires` that is not an `xsd:dateTime`, and `(no expires)` for each copy of a delegated
+    capability, which is one with a `parentCapability`, that has none. It also lists an empty `created`, which counts
+    as missing on a delegation proof, and your own members with these names, such as a caveat parameter. Re-delegate
+    and revoke here too, except for your own members and an empty `created` that your policy allows.
+
+    ```csharp
+    // using System.Text.Json; using ZcapLd.Core.Models;
+    // foreach (var date in BadDates(JsonDocument.Parse(storedJson).RootElement)) …
+    static IEnumerable<string> BadDates(JsonElement json)
+    {
+        if (json.ValueKind == JsonValueKind.Array)
+            return json.EnumerateArray().SelectMany(BadDates);
+        if (json.ValueKind != JsonValueKind.Object)
+            return [];
+        string[] missing = HasString(json, "parentCapability") && !HasString(json, "expires") ? ["(no expires)"] : [];
+        return missing.Concat(json.EnumerateObject().SelectMany(member =>
+            member is { Name: "created" or "expires", Value.ValueKind: JsonValueKind.String }
+                ? new[] { member.Value.GetString()! }.Where(date => ZcapTimestamps.ParseOrNull(date) is null)
+                : BadDates(member.Value)));
+    }
+
+    static bool HasString(JsonElement json, string name)
+        => json.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String;
+    ```
 - **Vulnerable transitive packages are gone.** 6.0.1 resolved `System.Formats.Cbor` 10.0.8 (through
   DataProofsDotnet) and `Microsoft.Bcl.Cryptography` 10.0.2 (through `Microsoft.IdentityModel.Tokens`), so
   restore reported [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg)

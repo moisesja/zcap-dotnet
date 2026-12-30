@@ -48,9 +48,9 @@ public class Capability
     public string[]? AllowedAction { get; set; }
 
     /// <summary>
-    /// Optional expiration timestamp, as the on-the-wire ISO-8601 string. Stored
-    /// verbatim so cross-stack JCS canonicalization sees the same bytes the signer
-    /// wrote. Use <see cref="ExpiresAt"/> for a parsed DateTime view.
+    /// Expiration timestamp, as the string on the wire, which must be an <c>xsd:dateTime</c>. A delegated
+    /// capability needs one, and a root has none. Stored verbatim because the proof covers that exact string.
+    /// Use <see cref="ExpiresAt"/> for a parsed DateTime view.
     /// </summary>
     [JsonPropertyName("expires")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -59,6 +59,8 @@ public class Capability
     /// <summary>
     /// Parsed UTC DateTime view of <see cref="Expires"/>. Read-only — assign to
     /// <see cref="Expires"/> with a string formatted via <see cref="ZcapTimestamps.Format"/>.
+    /// Null when <see cref="Expires"/> is missing or cannot be read (#185), which the verifier refuses on a
+    /// delegated capability. It never means "no limit".
     /// </summary>
     [JsonIgnore]
     public DateTime? ExpiresAt => ZcapTimestamps.ParseOrNull(Expires);

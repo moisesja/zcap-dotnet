@@ -120,6 +120,19 @@ public class CapabilityService : ICapabilityService
             throw new ArgumentException($"Delegated target {CanonicalIri.TargetMessage}.",
                 invocationTarget is null ? nameof(parentCapability) : nameof(invocationTarget));
         CapabilityProfile.EnsureSupported(parentCapability, caveats: _caveats);
+        // An unreadable parent date would be inherited, or would leave an explicit one unbounded (#185).
+        if (parentCapability.Expires is not null && parentCapability.ExpiresAt is null)
+            throw new CapabilityValidationException(
+                $"The parent capability's expires {ZcapTimestamps.RequirementMessage}. Reissue the parent with such a date.");
+        // Every verifier path refuses a chain with an undated delegation in it (#185). A date on the child helps
+        // under a root, which never has one, but not under a delegated parent that lacks its own.
+        if (parentCapability.Expires is null && IsDelegated(parentCapability))
+            throw new CapabilityValidationException(
+                "The parent capability is delegated but has no expires, so a delegation from it cannot verify. " +
+                "Reissue the parent with an expires.");
+        if (parentCapability.Expires is null && expires is null)
+            throw new CapabilityValidationException(
+                "A delegated capability must expire, and a root capability has no expires to inherit. Pass expires.");
         var caveatEntries = CaveatJsonEncoder.Outside(() => BuildCaveats(parentCapability, caveats));
         if (!InvocationTargetPolicy.IsValid(target, parentCapability.InvocationTarget, allowAttenuation: true))
             throw new ArgumentException("Delegated target must match or narrow the parent target.", nameof(invocationTarget));
@@ -346,8 +359,8 @@ public class CapabilityService : ICapabilityService
                     return Task.FromResult(false);
                 }
 
-                // MUST have expires
-                if (capability.Expires == null)
+                // MUST have a readable expires
+                if (capability.ExpiresAt is null)
                 {
                     return Task.FromResult(false);
                 }
@@ -374,6 +387,10 @@ public class CapabilityService : ICapabilityService
             return Task.FromResult(false);
         }
     }
+
+    /// <summary>A root has no parent and no delegation proof, so either one marks a delegated capability.</summary>
+    private static bool IsDelegated(Capability capability)
+        => !string.IsNullOrEmpty(capability.ParentCapability) || capability.Proof?.FirstDelegationProof() is not null;
 
     /// <summary>
     /// Validates attenuation rules: delegated capability must be more restrictive than parent

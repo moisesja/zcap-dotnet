@@ -29,6 +29,10 @@ For cross-stack invocation use `SignCapabilityInvocationAsync` and
 `VerifyCapabilityInvocationAsync`; the relying party supplies its expected action
 and target. The root is referenced by ID; a delegated invocation embeds the zcap.
 
+Every delegated capability must expire. Pass `expires` when you delegate from a root, which has no date to
+inherit; without one, a deeper delegation takes over its parent's. A delegated parent without a date cannot be
+delegated from: reissue it with one.
+
 Prefer `expires`, `allowedAction` and an optional delegation `invocationTarget`.
 Without a `CaveatTypeRegistry`, incoming `caveat` fields are rejected even when null
 or empty, and equivalent IRI/prefixed keys and nested restrictions are rejected
