@@ -140,13 +140,15 @@ their reason at `Debug`, because any client can cause them.
   all of them with one read, but it revokes the id on every chain.
 
 A capability whose own `expires` is missing or cannot be read is refused, but it can be revoked. It counts as one that
-never expires, so only a record without a date settles it.
+never expires, so only a record without a date settles it, its own or an ancestor's. A chain counts even if only such a
+date closes it, on a capability or on a proof: a 6.x verifier that shares the store may accept it.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
-verifier that shares the store, does not. Only an expired chain over which the signer has no authority is left out of
-account. Proofs that have already expired never keep a valid chain from being recorded. If the delegator of an expired
-chain cannot be reached any more, send the copy without the proofs that lead to it, also when the date that has passed
-is on a parent's proof. That returns `true` if the signer may revoke every chain that is left.
+verifier that shares the store, does not. Only a chain that has expired in this way is left out of account if the signer
+has no authority over it, or if an ancestor's record suspends it. Proofs that have already expired never keep a valid
+chain from being recorded. If the delegator of an expired chain cannot be reached any more, send the copy without the
+proofs that lead to it, also when the date that has passed is on a parent's proof. That returns `true` if the signer may
+revoke every chain that is left.
 
 A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back within the
 limit of 16 chains. There are two exceptions, in which the signature decides: the proof holds the revocation back if it
@@ -277,7 +279,8 @@ Implement `IRevocationStore` and register it. The contract (#158):
   a signed revocation writes none, so many stores need no cleanup. If yours does, run it outside of
   verification, as one statement that removes a row only if it is still lapsed. Do not read lapsed rows first and
   then delete them by key: a revocation written in between would be deleted, and the capability would verify again after
-  the revoker was told `true`. If several verifiers share the store, leave a margin for the slowest clock.
+  the revoker was told `true`. If several verifiers share the store, leave a margin for the slowest clock. A 6.x
+  verifier still deletes lapsed records that way. While one shares the store, write no records with an `ExpiresAt`.
 - `DeleteAsync(key)` removes one row. The library does not call it. It is for your own tools, for example to take back a
   revocation that was made by mistake. The capability can verify again afterwards.
 - Checking a capability only reads, so a verifier that takes no revocations can use a read-only replica. Mind its lag:

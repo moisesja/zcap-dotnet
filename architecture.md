@@ -459,7 +459,9 @@ other proofs that name the first granted chain, embedded parent included, and st
 failures. It starts with the signers that the parent lists as controllers. The call returns false, keeps what it recorded and does not consume the nonce when:
 
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
-  lapses before the capability expires;
+  lapses before the capability expires. A chain that only a missing or unreadable date closes, on a
+  capability or on a proof, counts too: a 6.x verifier on the same store may accept it. One that is past a
+  proof's own `expires` does not;
 - a lookup failed: a signer's key, a controller document or a root, also for a proof past its own
   `expires`, which another verifier sharing the store may still accept. If it failed above the leaf, the
   leaf's own signature was not reached, so it is checked, and one that does not verify settles the

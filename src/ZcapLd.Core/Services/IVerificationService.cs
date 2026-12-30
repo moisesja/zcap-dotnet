@@ -221,9 +221,10 @@ public interface IVerificationService
     /// may revoke is recorded, including one past a proof's own <c>expires</c> (#176). <b>True means that
     /// chain and invocation verification refuse the presented capability from now on</b>, whichever of its proofs
     /// a holder keeps; an explicit root limits that to chains ending at it. False can therefore follow a completed
-    /// write: when the capability still verifies on a chain that this revoker may not revoke, when a chain
-    /// could not be checked, or when a delegator on the capability lies past the 16 chains searched (present
-    /// that delegator's proof on its own). The chain on which this verifier accepts the presented copy is always
+    /// write: when the capability still verifies on a chain that this revoker may not revoke, or fails there only for
+    /// a date that is missing or cannot be read, which a 6.x verifier may accept; when a chain could not be checked;
+    /// or when a delegator on the capability lies past the 16 chains searched (present that delegator's proof on its
+    /// own). The chain on which this verifier accepts the presented copy is always
     /// reached, whatever else a holder added to it.
     /// </para>
     /// <para>

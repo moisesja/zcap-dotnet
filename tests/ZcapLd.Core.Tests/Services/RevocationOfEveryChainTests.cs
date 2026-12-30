@@ -147,6 +147,31 @@ public class RevocationOfEveryChainTests
         (await verifier.IsCapabilityRevokedAsync(full.Id, RevocationScope.Delegated(leaf.Delegators[0]))).Should().BeFalse();
     }
 
+    // 6.0.1 never reads a proof's own expires, so on a shared store it accepts the other chain whatever the member says.
+    [Theory(DisplayName = "A chain whose proof has an expires that cannot be read counts, unlike a lapsed one")]
+    [InlineData("2099-12-31T00:00:00Z", false)]
+    [InlineData("2099-12-31", false)]
+    [InlineData("23:59:59", false)]
+    [InlineData("garbage", false)]
+    [InlineData("2020-01-01T00:00:00Z", true)]
+    public async Task ChainOutOfReach_WithAnExpiresOfItsOwn(string expires, bool revoked)
+    {
+        foreach (var reversed in new[] { false, true })
+        {
+            var leaf = await LeafAsync(2);
+            await ProofMemberSigner.ResignAsync(
+                _did, leaf.Capability, leaf.Delegators[1], "expires", JsonSerializer.SerializeToElement(expires), leaf.Proofs[1]);
+            var full = leaf.With(reversed ? leaf.Proofs.Reverse().ToArray() : leaf.Proofs);
+            var verifier = Verifier();
+
+            (await RevokeAsync(verifier, full, leaf.Delegators[0])).Should().Be(revoked);
+
+            (await verifier.IsCapabilityRevokedAsync(full.Id, RevocationScope.Delegated(leaf.Delegators[0]))).Should().BeTrue();
+            (await RevokeAsync(verifier, full, leaf.Owner)).Should().BeTrue("the owner of the root may revoke both");
+            (await verifier.IsCapabilityRevokedAsync(full.Id, RevocationScope.Delegated(leaf.Delegators[1]))).Should().BeTrue();
+        }
+    }
+
     [Theory(DisplayName = "An outsider revokes nothing, and a lapsed chain gives no authority over a live one")]
     [InlineData(false)]
     [InlineData(true)]

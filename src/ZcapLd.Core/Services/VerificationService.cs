@@ -1721,10 +1721,11 @@ public class VerificationService : IVerificationService
 
         /// <summary>
         /// A chain past a proof's own <c>expires</c> does not count: this verifier refuses it in every copy (#176).
+        /// One whose date cannot be read does, because a 6.x verifier that shares the store never reads it (#185).
         /// </summary>
         public void MarkOutOfReach(RevocationScope scope, IReadOnlyList<Proof?> linkProofs)
         {
-            if (linkProofs.All(proof => proof is null || ReadProofExpiry(proof) == ProofExpiry.NotPassed))
+            if (linkProofs.All(proof => proof is null || ReadProofExpiry(proof) != ProofExpiry.Passed))
                 OutOfReach.Add(scope);
         }
 
