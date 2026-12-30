@@ -140,8 +140,9 @@ their reason at `Debug`, because any client can cause them.
   all of them with one read, but it revokes the id on every chain.
 
 A capability whose own `expires` is missing or cannot be read is refused, but it can be revoked. It counts as one that
-never expires, so only a record without a date settles it, its own or an ancestor's. A chain counts even if only such a
-date closes it, on a capability or on a proof: a 6.x verifier that shares the store may accept it.
+never expires, so only a record without a date settles it, its own or an ancestor's. A chain that is refused only
+because a date is missing or cannot be read, on a capability or on a proof, still counts: a 6.x verifier that shares the
+store may accept an `expires` that 7.0.0 cannot read.
 
 A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
 verifier that shares the store, does not. Only a chain that has expired in this way is left out of account if the signer
@@ -281,6 +282,7 @@ Implement `IRevocationStore` and register it. The contract (#158):
   then delete them by key: a revocation written in between would be deleted, and the capability would verify again after
   the revoker was told `true`. If several verifiers share the store, leave a margin for the slowest clock. A 6.x
   verifier still deletes lapsed records that way. While one shares the store, write no records with an `ExpiresAt`.
+  Delete the lapsed ones that are already there, and replace the others with records without a date.
 - `DeleteAsync(key)` removes one row. The library does not call it. It is for your own tools, for example to take back a
   revocation that was made by mistake. The capability can verify again afterwards.
 - Checking a capability only reads, so a verifier that takes no revocations can use a read-only replica. Mind its lag:

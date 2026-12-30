@@ -181,8 +181,8 @@ delegating from a delegated capability that has none.
     `expires`, which another verifier sharing the store may still accept.
   - The answer is also false when the capability still verifies on a chain that the revoker may not revoke, or
     when a delegator lies past the 16 chains searched. For the latter a Warning says what to do. A chain that 7.0.0
-    refuses only for a date that is missing or cannot be read counts too, because a 6.x verifier that shares the
-    store may accept it.
+    refuses only for a date that is missing or cannot be read counts too: a 6.x verifier that shares the store may
+    accept an `expires` that 7.0.0 cannot read.
   - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,
     and its key is no longer looked up.
   - A signature covers what a proof states, not how the JSON spells it. A holder could respell a co-signer's
@@ -201,7 +201,8 @@ delegating from a delegated capability that has none.
   - **Custom stores: lapsed records stay until your store removes them.** Do it outside of verification, in one
     statement that removes a row only if it is still lapsed. Only records with an `ExpiresAt` are affected; signed
     revocations write none. **A 6.x verifier that shares the store still deletes lapsed records**, so write no
-    records with an `ExpiresAt` until each verifier runs 7.0.0. See [the store contract](docs/REVOCATION-INTEGRATION.md#3-persistence-strategies-for-revocation-registries).
+    records with an `ExpiresAt` until each verifier runs 7.0.0. What to do with those already there is in
+    [the store contract](docs/REVOCATION-INTEGRATION.md#3-persistence-strategies-for-revocation-registries).
   - The library no longer calls `IRevocationStore.DeleteAsync`. It stays in the interface for your own tools.
   - Checks only read, so they also work on a read-only replica of the store, where a lapsed record used to
     cause `CouldNotVerify`.

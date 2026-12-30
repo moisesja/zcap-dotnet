@@ -451,8 +451,8 @@ order. That gives the rule to keep: whatever verification accepts within its lim
 revocation reaches within the same limit, whatever a holder adds to the copy. A second walk, with its
 own limit, adds what verification does not follow in this copy but may accept elsewhere. It runs only
 when the first met a proof past its own `expires`, which a verifier with a slower clock might still
-accept, or something written differently from the way it was signed (see below). Such proofs can add
-any number of chains, so a live chain must never depend on that walk.
+accept, a proof whose own `expires` cannot be read, or something written differently from the way it was
+signed (see below). Such proofs can add any number of chains, so a live chain must never depend on that walk.
 
 If a walk was cut short, a check failed or a chain could not be read, one more pass takes the leaf's
 other proofs that name the first granted chain, embedded parent included, and stops after 16
@@ -460,8 +460,8 @@ failures. It starts with the signers that the parent lists as controllers. The c
 
 - a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
   lapses before the capability expires. A chain that only a missing or unreadable date closes, on a
-  capability or on a proof, counts too: a 6.x verifier on the same store may accept it. One that is past a
-  proof's own `expires` does not;
+  capability or on a proof, counts too: a 6.x verifier on the same store may accept an `expires` that cannot
+  be read here. One that is past a proof's own `expires` does not;
 - a lookup failed: a signer's key, a controller document or a root, also for a proof past its own
   `expires`, which another verifier sharing the store may still accept. If it failed above the leaf, the
   leaf's own signature was not reached, so it is checked, and one that does not verify settles the
