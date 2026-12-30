@@ -16,8 +16,9 @@ namespace ZcapLd.Core.Services;
 /// <item>the contexts it names, or that a term applies to it again;</item>
 /// <item>each proof that signs it.</item>
 /// </list>
-/// The units are an estimate: one is about 0.3 µs on a current laptop, so the budget is about 0.3 s. Signing
-/// applies the same limit, so an issuer learns of a capability the verifier would refuse.
+/// The units are an estimate of one canonicalization, not of a request, which repeats it for each link, proof
+/// and walk. README.md has the measured times. Signing applies the same limit, so an issuer learns of a
+/// capability the verifier would refuse.
 /// </summary>
 internal static class CanonicalizationBudget
 {

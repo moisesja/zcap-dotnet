@@ -121,6 +121,12 @@ their reason at `Debug`, because any client can cause them.
   can then be `true`, for that copy only, as if the proof had been left out. So revoke the capability as it was issued.
 - **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
   object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
+- **The capability is over the work limit.** Its lists, ids or proofs need too much canonicalization, so it is refused
+  before any key is resolved, and nothing is recorded. An operator record (`IRevocationService.RevokeAsync`) does not
+  inspect the capability, so use one. A co-signed capability can be over the limit with all its proofs and within it
+  with some of them. Verification then refuses the whole, but accepts a copy with fewer proofs. So send it in parts,
+  each with some of the proofs, until each proof was in one that returned `true`. Or write one permanent
+  `RevocationScope.Unscoped` record, which covers all of them but revokes the id on every chain.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it. That delegator can be the holder, who can add a proof on a chain of their own under any
   root that you trust. What the signer may revoke is recorded then too, and the copy without that proof returns
@@ -392,6 +398,11 @@ URLs as trusted revocation policy.
   each link's delegation proof verifies and under that proof's delegator.
 - `RevocationService` ignores a revocation record past its `ExpiresAt` and never deletes one; see Strategy B.
 - For production, implement authorization policy in your endpoint/service boundary to validate who is allowed to revoke.
+- A signature can be checked only after its content is canonicalized, so anyone can make the revocation endpoint work.
+  A revocation can search the capability twice and costs more than any other call. Set a body limit and a rate limit:
+  see [the limits and measured times](../README.md#limit-requests-before-they-reach-the-verifier).
+- The verifier reads the age of a signed request again just before it writes the first record. If the lookups took
+  so long that the request is no longer fresh, the answer is `false` and nothing is recorded. Sign a new one.
 
 ### Security note — `reason`/`metadata` are signed but informational (6.0.0)
 
@@ -408,7 +419,8 @@ is signed and must match the request body, but it is not compared with the capab
 verifier. Revocation requests signed by 5.x do not verify under 6.0, and vice versa.
 
 Since 7.0.0, `metadata` counts towards the verifier's inspection limits. A request with more than about
-65,500 entries cannot be signed, and `RevokeCapabilityAsync` returns `false` for it.
+65,500 entries cannot be signed, and `RevokeCapabilityAsync` returns `false` for it. Its entries do not count towards
+the work limit on canonicalization, because it is one JSON literal. The capability in the request does.
 
 ### Security note — a signed request binds the id, not the copy (6.0.0)
 
@@ -416,8 +428,8 @@ A signed revocation request binds the capability id. It does not bind the capabi
 with it, and it does not name a verifier. Records are written before the replay nonce is consumed,
 so a failed store write can be retried with the same request.
 
-While a request is fresh (five minutes by default, the verifier's `nonceWindow`), anyone who
-captured it can re-post it:
+While a request is fresh (until its `created` plus the verifier's `nonceWindow`, five minutes by default),
+anyone who captured it can re-post it:
 
 - **With another copy of the id.** That copy's scopes are recorded, and the replay is then refused.
   For example, a co-signed capability revoked from a one-proof copy can also be revoked under its

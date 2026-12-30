@@ -6,6 +6,12 @@ namespace ZcapLd.Core.Services;
 /// <summary>
 /// Service for verifying ZCAP-LD capabilities and invocations
 /// </summary>
+/// <remarks>
+/// Every method refuses a capability or document that needs more canonicalization work than the limit allows,
+/// before it resolves a key: <see cref="VerificationOutcome.MalformedCapability"/>, or <c>false</c> from a method
+/// that returns a <see cref="bool"/>. A smaller one still costs CPU time before its signature is checked, so
+/// limit the size and the rate of requests in front of this service.
+/// </remarks>
 public interface IVerificationService
 {
     /// <summary>

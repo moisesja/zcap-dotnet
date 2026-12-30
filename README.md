@@ -228,8 +228,10 @@ embedded parent).
 > `expires` must be an `xsd:dateTime` such as `2027-01-31T00:00:00Z`: a capability whose date has another form,
 > for example `2027-01-31` or `23:59:59`, is refused and must be re-delegated, and `ZcapTimestamps.Parse` throws
 > for such a value. Delegating from a root without an `expires` throws, and so does delegating from a delegated
-> capability that has none. zcap's own method signatures and proof bytes are unchanged, and other 6.x
-> capabilities still verify.
+> capability that has none. A capability or invocation document that needs too much canonicalization work is
+> refused, and so is an application document whose `id` the signature does not single out. If you have your own
+> `INonceStore`, it must keep each entry until the `expiresAt` that the verifier passes. zcap's own method
+> signatures and proof bytes are unchanged, and other 6.x capabilities still verify.
 
 ## Revocation Extensibility
 
@@ -316,9 +318,11 @@ restriction nodes are rejected too: an object inside a capability may not carry 
 own id, or an `allowedAction`, `invocationTarget`, `parentCapability` or `capabilityChain`. A new capability may not
 name its own id in an extension member. Capability/proof contexts are limited to zcap/v1, the
 supported proof-suite contexts and, when enabled, the generated caveat contexts. Inline aliases
-are unsupported. Profile inspection is bounded to depth 64 and 65,536 visited values per scan;
-exceeding those limits produces a distinct resource-limit diagnostic. There is no remote
-`ValidWhileTrue` handler and no capability-supplied URL is ever fetched.
+are unsupported. Profile inspection is bounded to depth 64 and 65,536 visited values per scan, and
+canonicalization to a fixed amount of work per capability and per document. Exceeding either limit
+produces a distinct resource-limit diagnostic. One delegation fits about 990 short actions, and each
+delegation in a chain of ten about 280. Long ids, more proofs and nested objects lower that. There is
+no remote `ValidWhileTrue` handler and no capability-supplied URL is ever fetched.
 
 ```csharp
 var child = await capabilityService.DelegateCapabilityAsync(
@@ -383,8 +387,8 @@ var verifier = new VerificationService(resolver, revocations, nonces,
   `CaveatEnforcementRequired` with the authenticated grants. A type without a handler is
   `UnsupportedCaveat`.
 - The resource owns cost calculation, atomic hierarchical accounting (debit every grant by
-  `GrantKey`), idempotency by invocation id, and shared state across replicas. See the
-  [enforcement contract](docs/CAVEAT-PROFILE.md#enforcement-contract-icaveathandler).
+  `GrantKey`) and shared state across replicas. Do not cache a decision by invocation id: the invoker
+  chooses it. See the [enforcement contract](docs/CAVEAT-PROFILE.md#enforcement-contract-icaveathandler).
 - Under native AOT, trimming or a file-based app, register with generated metadata instead:
   `Register("EpsilonBudget", EpsilonBudgetCaveatContext.Default.EpsilonBudgetCaveat)`, where the
   context is a `JsonSerializerContext` with `[JsonSerializable(typeof(EpsilonBudgetCaveat))]`. Same
@@ -461,9 +465,33 @@ dotnet run examples/ZcapLd.AotFileBasedApp/app.cs              # .NET 10 file-ba
 - Cryptography is provided by [NetCrypto](https://www.nuget.org/packages/NetCrypto) (Ed25519 / P-256 sign + verify), reached via [NetDid](https://www.nuget.org/packages/NetDid.Core) 5.0.0 for W3C-compliant did:key resolution (a key has one did:key string, the base58btc `z…` form; other multibase spellings are refused); multibase via [NetCid](https://www.nuget.org/packages/NetCid); RDFC-1.0 via [DataProofsDotnet.Rdfc](https://www.nuget.org/packages/DataProofsDotnet.Rdfc).
 - Ed25519 and P-256 are the supported signature suites; cryptography is delegated to NetCrypto (via DataProofs), not extended through a zcap API. A P-256 capability carries zcap-dotnet's own suite context, `urn:zcap-dotnet:ecdsa-secp256r1-2019-context:v1` (the `ed25519-2020/v1` shape with the P-256 names, embedded and never fetched), because no suite context is published for `EcdsaSecp256r1Signature2019`: the `…/suites/ecdsa-2019/v1` URL of the 2022 CG draft does not resolve (#159).
 
+### Limit requests before they reach the verifier
+
+A signature can be checked only after its content is canonicalized, so a request costs CPU time before the verifier
+knows who sent it. The verifier refuses a capability or document that needs too much of that work. The largest input
+that it accepts costs about this much:
+
+| Request | CPU time |
+| --- | --- |
+| Anything without a chain of valid signatures | 1.5 s |
+| Chain check of a valid chain of ten | 2.5 s |
+| Invocation of the last capability in it | 3.5 s |
+| Signed revocation of that capability | 6 s |
+
+This is CPU time on one core of a laptop. One short delegation costs a few milliseconds, and a chain of ten short ones
+about 0.1 s. The last three rows need a very long action list in a chain that was validly signed, but the sender does
+not need a key of that chain: a copy of the capability is enough.
+
+So your application still needs both of these in front of the verifier:
+
+- **A body limit** that fits your capabilities. A chain of ten with 280 actions in each delegation is about 26 KB, and
+  a request can carry it up to three times. The body limit alone is not enough, because the cost depends more on the
+  lists than on the size.
+- **A rate limit** for each client.
+
 ### Cross-stack interop caveats (`@digitalbazaar/zcap`)
 
 Capability **delegation** interoperates with `@digitalbazaar/zcap` (proven live by [`interop/`](interop/README.md)). Two things to know for cross-stack use:
 
 - **Use `Ed25519Signature2020`.** P-256 (`EcdsaSecp256r1Signature2019`) is a zcap-dotnet-only profile: `@digitalbazaar/zcap` has no such suite (it ships/tests Ed25519 only), the base58-btc `proofValue` over an IEEE P1363 signature is zcap-dotnet's convention, and the capability's suite context is zcap-dotnet's own, so a P-256 capability will not verify there.
-- **Invocation** interop works via Data Integrity `capabilityInvocation` proofs (`SignCapabilityInvocationAsync` / `VerifyCapabilityInvocationAsync`), proven cross-stack for root + delegated. The verifier requires the relying party to declare the **expected action and target(s)** it authorizes (as the reference impl does) and validates the application document's `@context`, so a valid invocation can't be replayed against a different endpoint or have its terms rewritten. HTTP-Signature invocations (the `ezcap` transport) are not supported and not planned (#119, closed as won't fix).
+- **Invocation** interop works via Data Integrity `capabilityInvocation` proofs (`SignCapabilityInvocationAsync` / `VerifyCapabilityInvocationAsync`), proven cross-stack for root + delegated. The verifier requires the relying party to declare the **expected action and target(s)** it authorizes (as the reference impl does) and validates the application document's `@context`, so a valid invocation can't be replayed against a different endpoint or have its terms rewritten. The document's `id` is the replay nonce, so it must be the document's only root node. If you act on the document's body, read the remarks on `VerifyCapabilityInvocationAsync` first: the signature covers statements, not layout. HTTP-Signature invocations (the `ezcap` transport) are not supported and not planned (#119, closed as won't fix).

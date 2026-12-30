@@ -45,17 +45,20 @@ Breaking one of these is a security defect, even when the tests pass.
 - **Roots come from the verifier.** Use an explicit root or `IRootCapabilityResolver`, never a root the invoker
   supplies.
 - **Only signed fields decide.** RDFC signs what the context defines and drops the rest. Refuse whatever it would drop,
-  rewrite or let a holder restate, and do so before trusting the signature.
+  rewrite or let a holder restate, and do so before trusting the signature. A signature covers statements, not JSON
+  positions: a top-level `id` counts only when the signed statements single it out.
 - **Every link is verified** with the proof that named its parent, up to a trusted root, at most ten capabilities long.
   A child never widens actions, target or expiry.
-- **A proof that fails to verify never hides or vetoes a valid chain**, with two deliberate limits. The chain
-  search stops after 16 candidates and then fails closed; keep that bound on the work. And the profile check refuses
-  the capability when any proof-set member has unsupported content.
+- **A proof that fails to verify never hides or vetoes a valid chain**, with three deliberate limits. The chain
+  search stops after 16 candidates and then fails closed; keep that bound on the work. The profile check refuses
+  the capability when any proof-set member has unsupported content. And every proof counts towards the work limit, so
+  added proofs can push a capability over it; a copy without them still verifies.
 - **Keys for revocation, replay and budgets** use the id exactly as signed. A revocation is keyed by id and scope,
   never the bare id: `Root` for an unsigned trusted root, `Delegated(delegator)` for a delegated link. A signed
   revocation of a delegated capability records the delegator of every proof on it that verifies on a chain the
   revoker may revoke, within the search limit. With one record, a holder could drop that signer's proof and present
   another's. The signed path never writes `Unscoped`.
+- **A nonce outlives the date that makes it necessary.** `GetNonceEntryEnd` is the only place that computes its end.
 - **A revocation that returns `true` has stopped the capability**, whichever of the presented proofs a holder keeps,
   also when it was respelled without breaking its signature. A proof that could not be checked, a genuine one that
   could not be read or a chain out of the revoker's reach makes it `false`. A proof that can never verify does not, or
@@ -66,6 +69,8 @@ Breaking one of these is a security defect, even when the tests pass.
 - **Verification fails closed.** `CouldNotVerify` means a fault, not an answer. The library never fetches an ancestor, a
   context or a caveat or status URL that a capability names. Controllers do reach the application's DID resolver, which
   may use the network.
+- **Work is limited before it is done.** Whatever an unsigned request can make the verifier canonicalize, resolve or keep
+  in memory is charged or bounded first.
 - **No cryptography, canonicalization or multibase code here.** NetCrypto, NetDid, DataProofs and NetCid own them. Core
   never stores private keys; the application supplies `IDidSigner`.
 - **Signed bytes are stable.** Golden vectors pin them, and library code never uses the serializer's default options.

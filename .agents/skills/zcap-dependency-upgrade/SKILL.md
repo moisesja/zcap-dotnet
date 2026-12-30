@@ -39,6 +39,8 @@ resolution behaviour, so a green test run is not enough for those four.
 6. Run `(cd interop/js && npm ci) && bash interop/run-interop.sh`. The harness installs only when `node_modules` is
    missing, so without `npm ci` it can pass on the old JavaScript peer after the lockfile has moved.
 7. Run the native AOT sample, the file-based app and `examples/ZcapLd.Examples`.
+8. After a DataProofs bump, measure the largest accepted input again and correct the times in the README. The charges in
+   `CanonicalizationBudget` describe how its JSON-LD processor works.
 
 Never write "no zcap document has this shape" without listing the shapes zcap signs.
 

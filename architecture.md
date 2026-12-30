@@ -55,7 +55,7 @@ proof decides the call. A client can still cause that one Warning per request by
 | `IVerificationRelationshipResolver` | Authorize verification methods for the controller and proof purpose. |
 | `IRootCapabilityResolver` | Resolve root trust anchors referenced by ID. Explicit-root overloads are also available. |
 | `IRevocationService` / `IRevocationStore` | Record/check verifier-owned revocation state. In-memory implementations are for local development. |
-| `INonceStore` | Atomic replay tracking. Share across replicas; `NullNonceStore` explicitly opts out. |
+| `INonceStore` | Atomic replay tracking. Share across replicas and keep each entry until the end the verifier asks for; `NullNonceStore` explicitly opts out. |
 | `CaveatTypeRegistry` | Opt-in custom caveat types. Generates each type's pinned context (`urn:zcap-dotnet:caveat-context:v1:<Type>`); frozen once a service receives it. |
 | `ICaveatHandler` | Resource-owned enforcement of one caveat type, run last at invocation with authenticated grants (`GrantKey`, chain, action, target, invocation id). |
 
@@ -80,6 +80,28 @@ instead of an unsupported-vocabulary message. These are local resource limits, n
 ZCAP specification limits. Extension JSON is scanned too:
 JSON-LD nesting or a nested object sharing the capability ID can contribute the
 same restricted RDF property.
+
+A second limit bounds the work of canonicalization, which the size of the JSON does not. The JSON-LD processor
+goes through an array again for every value it adds, each statement repeats the id of its node, and a context or a
+proof multiplies whatever is under it. `CanonicalizationBudget` therefore charges each value for the array entries,
+repeated text, contexts and proofs around it, and refuses a total over 1,048,576 units. It runs with the profile
+check, before a key is resolved or a list of ids is checked. Rules to keep:
+
+- A capability has the same budget on its own, in an invocation and in a revocation, so one that verifies can also
+  be invoked. The proof that invokes it, and a Data Integrity document, each have their own.
+- Signing charges the finished proof, so an issuer learns of a capability that a verifier would refuse. A
+  co-signer's proof is added later and is not known then.
+- A trusted root is not canonicalized, so it is not charged. A capability in an invocation body always is.
+- The charge follows how the JSON-LD processor merges values: nested arrays, `@set`, several names for one term, and
+  objects with one id. In an application document, inline definitions can do all of this, so an object with its own
+  definitions counts as one array. A new context the loader serves must pass
+  `ServedContexts_OnlyMergeAndScopeWhatTheBudgetKnows`.
+- The units are an estimate, not a promise of time. A chain is canonicalized once for each link, an invocation once
+  more with its proof, and a revocation up to twice, once for each of its two walks (see
+  [Revocation scope](#revocation-scope)). So a request within the limit can cost several times the budget of one
+  capability. The README has [the measured times](README.md#limit-requests-before-they-reach-the-verifier).
+- A signature check that is added to a path repeats the work of the capability it covers. Let it use the results of
+  an earlier check of the same proof, as the pass over the co-signers does, or measure the largest input again.
 
 RDFC signs statements, not their position in the JSON, so three rules keep a capability's own terms and proofs
 where the model reads them (#175, #195). The first two apply to signing and verification, to embedded ancestors and trusted roots:
@@ -133,7 +155,8 @@ Generated proofs pass the same profile gate before signing. Standalone proof ver
 guard before its proofless-root shortcut. Envelope invocation checks its separate
 capability argument, body capability and proof capability independently. Signed revocation
 also checks these representations and its explicit root before recording state. The DI
-application document may have its own unrelated fields.
+application document may have its own unrelated fields. Their layout is not signed; see the remarks on
+`IVerificationService.VerifyCapabilityInvocationAsync`.
 
 `InvocationTargetPolicy` shares ordinal `/`, `?`, `&` suffix checks and literal
 path-traversal protection between creation and verification. Delegation creation
@@ -161,7 +184,17 @@ it considers malformed. `CanonicalIri` decides whether an id (`IsCanonical`) or 
 (`IsSignedTarget`) is signed as written by canonicalizing the IRI itself. Do not predict the signed
 form from `System.Uri`; dotNetRDF also rewrites IRIs .NET leaves alone. Controllers and verification
 methods need only be well formed (`IsBindable`), so that RDFC keeps them. The rules are listed in
-[the caveat profile](docs/CAVEAT-PROFILE.md#identifiers) and apply in every profile.
+[the caveat profile](docs/CAVEAT-PROFILE.md#identifiers) and apply in every profile. The answers are cached under
+strings that come from requests, so the cache is bounded in entries and in size: a string over 128 characters is
+kept only as its SHA-256 hash.
+
+A normalized id is not enough for a Data Integrity document, whose id is the replay nonce. The signature covers
+the document's statements, not its JSON layout, so `@included`, `@reverse` or a reference cycle can put another
+node on top without changing a signed byte. `SignedDocumentRoot` therefore reads the canonical statements and
+accepts the id only when it is the one subject that no other subject refers to. That node is a function of the
+signed statements, so one signature admits one id. Statements in named graphs are ignored, so an embedded
+credential with a proof is fine. Signing applies the same check. Do not replace it with a ban on JSON-LD keywords: a
+cycle needs none. Do not key replay on `proofValue`: a P-256 signature has a second valid value.
 
 Envelope invocations and signed revocations have no `@context` of their own. They are canonicalized
 under zcap/v1 plus the suite context so `created` and `proofPurpose` are signed, and revocations also
@@ -193,7 +226,9 @@ because DataProofs would also refuse the input.
 
 The DI verifier requires expected action/targets and can pin root IDs. It validates
 the application context before trusting the proof so invocation fields cannot be
-dropped from the signed RDF dataset. Golden vectors and the live JS harness pin
+dropped from the signed RDF dataset. After the invoker's authorization, it checks that the signature
+binds the document's id (above). That check canonicalizes the document again, so it must not come first.
+Golden vectors and the live JS harness pin
 canonicalization and proof interoperability. Modern v0.4 example suites do not
 require replacing this explicitly supported proof format.
 
@@ -297,6 +332,18 @@ answer for a leap second never depends on what .NET supports on a host.
 A string that cannot be read is refused and never means "no limit". Only `created` on a delegation proof has
 exceptions: an empty string counts as missing, and the standalone path does not check an ancestor's.
 
+A nonce entry must outlast every moment at which the date is still accepted, or the same request passes again. The
+last such moment is `created` plus the nonce window, and `created` may lie ahead of the verifier's clock. So
+`GetNonceEntryEnd` returns the later of now and `created`, plus the window, plus a margin. All three paths use it: both
+invocation formats and the signed revocation. The margin is the clock tolerance, and at least one minute. It covers
+verifiers and stores whose clocks differ, which a stricter limit on client dates does not change.
+
+The lookups come between the date check and the nonce store, so `UseInvocationNonceAsync` reads the age again on both
+sides of the store call. Before it, so that an invocation that got too old is `StaleProof` and does not use up its
+nonce. After it, because "not used" means nothing once the date has passed: a store that answers late may already have
+forgotten the entry. Only the age is read again, never the limit on future dates. The entry covers a future `created`,
+and a small backward correction of the verifier's clock must not refuse an invocation that it had accepted.
+
 A delegated capability whose `expires` is missing or unreadable is `MalformedCapability` on every verification
 path, for each link. The check is in `VerifySingleDelegationProofAsync`, which every path runs, because the
 later comparisons skip a null date. It is not in `CapabilityProfile`, which also runs before a revocation and
@@ -344,11 +391,15 @@ chain or an invocation, the last reads are:
 - **An invocation proof's own `expires`**: after the invoker's key and controller have been resolved,
   just before the nonce store is asked. An invocation that has expired by then does not use up its
   nonce.
+- **An invocation's age** (`created` against the nonce window): just before the nonce store is asked,
+  and once more after it has answered.
 
 So the first two can still pass while the revocation store, the invoker's DID, the nonce store or a
-caveat handler answers, and the third while the nonce store or a caveat handler does. The standalone
+caveat handler answers, and the third while the nonce store or a caveat handler does. The age can pass
+only while a caveat handler answers, when the nonce is already used. The standalone
 path starts at the leaf and reads both dates of a link after that link's own lookups, so there they
-can also pass while an ancestor is resolved.
+can also pass while an ancestor is resolved. Revocation is not read again either: a capability that is
+revoked while the invoker's key or controller is looked up is still accepted by that call.
 
 Both invocation formats also read the invocation's date before the first lookup, so one that has
 already expired costs none. It is then `StaleProof` even if its chain is revoked or could not be
@@ -535,8 +586,13 @@ later one is kept.
 A signed request binds the capability id. It does not bind the copy presented with it, and
 it does not name a verifier: `invocationTarget` is signed but only compared with the request
 body. Records are written before the nonce is consumed, so a failed write can be retried
-with the same request. A captured request can therefore be re-posted while it is fresh (five
-minutes by default) with another copy of the id, which records that copy's scopes before the
+with the same request. The request's age is read again just before the first write, because the nonce
+cannot stop a write that comes before it. It is not read after the write: the record exists, so a slow
+store must not turn success into a failure. An incomplete revocation does not use up the nonce, so the
+same request can be sent again until its date is no longer accepted.
+
+Because records come before the nonce, a captured request can be re-posted while it is fresh (until five minutes after its
+`created`, by default) with another copy of the id, which records that copy's scopes before the
 replay is refused, or sent to another verifier that trusts the chain, which records it too.
 Every recorded scope still comes from a proof verified on a chain that verifier trusts, or
 would but for a proof's own expiry, and on which the signer may revoke, so a replay can only
@@ -608,7 +664,8 @@ revocation looks up the revoked id and a fault fails the revocation closed.
 
 Core holds no private keys. Shared stores/signers/resolvers supplied by consumers
 must be safe for their application concurrency. In-memory implementations use
-concurrent storage. Chain traversal is bounded (maximum length 10). HTTP-signature
+concurrent storage. Chain traversal is bounded (maximum length 10). Canonicalization work is bounded per
+capability and per document (`CanonicalizationBudget`); hosts still need a body limit and a rate limit. HTTP-signature
 invocation transport is not planned (#119, closed as won't fix); WASM integration and a
 negotiated modern cryptosuite profile remain separate work; the current interop harness
 tests Ed25519 delegation and DI invocation, not every feature of every peer.

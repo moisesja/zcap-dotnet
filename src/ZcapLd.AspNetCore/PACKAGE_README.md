@@ -55,6 +55,10 @@ builder.Services.AddZcapRevocationSupport<MyRevocationStore>();
   is recorded. Requires `AddZcapServices()` (it resolves `IVerificationService`), not
   `AddZcapRevocationSupport()` alone.
 
+Anyone can send a request to this endpoint, and one can cost seconds of CPU time before it is refused. The
+endpoint reads at most 1 MB. Add a rate limit, and a smaller body limit if your capabilities allow it: see
+[the limits](https://github.com/moisesja/zcap-dotnet/blob/main/README.md#limit-requests-before-they-reach-the-verifier).
+
 There is no status GET. The ZCAP specification and the Digital Bazaar stack define only the POST,
 and a bare id has no single status once records are scoped (#158). Holders learn of revocation
 from a `Revoked` verification outcome; expose `IRevocationService` behind your own authorization

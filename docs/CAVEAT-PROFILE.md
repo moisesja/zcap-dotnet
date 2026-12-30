@@ -82,6 +82,9 @@ The rules below refuse all of these first, with a specific outcome:
    - numbers that are finite and written exactly in RFC 8785 form, without an exponent, and
      either 0 or of magnitude 0.0001…2⁵³.
 
+   Caveats also count towards the work limit on canonicalization, once for each proof on the capability. Caveats at
+   the limits above verify on every link of a chain of ten with one proof each, but not together with many proofs.
+
    In this domain dotNetRDF's JSON literal equals RFC 8785, so two different values never sign
    alike. Other stacks that implement JSON-LD 1.1 `@json` produce the same bytes.
 4. Scanned capability and proof JSON may not contain a key with `:` or a keyword other than
@@ -141,10 +144,10 @@ handler's context contains only authenticated data:
 
 There is deliberately no property bag. **The resource is responsible for:**
 
-- **Trusted cost.** Derive the cost from the signed action and target. A Data Integrity
-  application document is signed (DataProofs 1.5.0 refuses fields its contexts do not define), but
-  the library neither interprets it nor passes it to handlers. Encode
-  request-dependent cost basis in the target (v0.4 query narrowing) or the action. The Data
+- **Trusted cost.** Derive the cost from the signed action and target. The statements of a Data
+  Integrity application document are signed, but not its layout: a relay can hide a member under
+  `@included` or add one that is null. The library neither interprets the document nor passes it to
+  handlers. Encode request-dependent cost basis in the target (v0.4 query narrowing) or the action. The Data
   Integrity form pins both to the relying party's expected action and targets. On the envelope
   form the resource must perform exactly `invocation.CapabilityAction` and `InvocationTarget`.
 - **Atomic, hierarchical accounting.** Check and debit every grant in `Grants` in one atomic
@@ -155,13 +158,35 @@ There is deliberately no property bag. **The resource is responsible for:**
   forgets it, the same id can return with a different action. Never reuse a decision keyed by it.
   The verifier's replay check already lets each invocation reach handlers at most once, as long as
   the nonce store retains the nonce.
-- **Shared state.** Share the nonce store and the ledger across all verifier replicas, and keep
-  nonce entries for at least the nonce window (the default `InMemoryNonceStore` is per process).
+- **Shared state.** Share the nonce store and the ledger across all verifier replicas. Keep each nonce
+  entry until the `expiresAt` that the verifier passes, which is later than one nonce window from now
+  (see [below](#your-own-nonce-store)). The default `InMemoryNonceStore` is per process and starts empty.
 - **Retries.** The nonce is consumed before handlers run, so a client retries a denied request
   with a new invocation id. Minting new sibling or leaf capabilities does not create new budget:
   every debit also lands on the ancestors' grants.
 - **Several stateful types.** Implement `ReleaseAsync` (or compensate) when another handler can
   deny after yours allowed.
+
+### Your own nonce store
+
+The verifier accepts a captured request again as soon as the store has forgotten it, for as long as its
+date is still accepted. So an `INonceStore`:
+
+- **Checks and records in one atomic step**, across all replicas: `SET key value NX PXAT <ms>` in Redis, or an
+  insert under a unique key in SQL. A read followed by a write lets two callers through.
+- **Keeps the record until `expiresAt`.** This is a UTC time, by default 6 to 7 minutes from now. Do not replace it
+  with a fixed lifetime and do not round it down. The store must not evict records under memory pressure
+  (`maxmemory-policy noeviction` in Redis) or lose them in a restart or a failover.
+- **Replaces an ended record only if it is still that record.** Another caller may have recorded the nonce again
+  since you read it. In SQL, put the old end in the `WHERE` clause, or insert first and clean up ended rows
+  separately.
+- **Throws when it cannot tell.** The verifier then returns `CouldNotVerify`, or `false` for a revocation. Never
+  answer "not used" because of a timeout.
+- **Is used with the same settings everywhere.** Verifiers that share it need the same `nonceWindow` and
+  `freshnessClockSkew`. Their clocks and the store's must differ by less than the clock tolerance or one minute,
+  whichever is larger.
+
+The Redis and SQL hints follow the documentation of those products. No test here runs against either.
 
 ## Identifiers
 
@@ -175,6 +200,8 @@ profile, at signing and at verification:
   ids must be signed exactly as written. The verifier checks this by canonicalizing the id itself,
   because dotNetRDF also rewrites forms .NET leaves alone, such as a trailing segment of invisible
   characters (`…/7/%C2%AD` signs as `…/7/`).
+- A Data Integrity document's id must also be the only signed node that no other signed node refers to.
+  The signature does not cover which node the JSON puts at the top.
 - Capability and invocation targets must be signed exactly as written. That rules out dot segments,
   literal or percent-encoded (`/%2E%2E/`), which would move the signed target outside the
   delegated path. A query needs a path: `https://example.com/?q`, not `https://example.com?q`.
