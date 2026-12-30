@@ -68,7 +68,9 @@ delegating from a delegated capability that has none.
   margin: the clock tolerance, and at least one minute. For an invocation, it reads the age again just before and just
   after it asks the store. One that got too old meanwhile is `StaleProof`, and if that is known before the store is
   asked, the nonce is not used up. For a revocation, it reads the age again after the lookups, before it records
-  anything.
+  anything, and not after that. So `true` from `RevokeCapabilityAsync` means that the capability is revoked and
+  recorded, not that the request was used for the first time: a replay whose own write or nonce store call outlasts the
+  nonce entry [returns `true` again](docs/REVOCATION-INTEGRATION.md#true-is-not-proof-of-first-use).
 
   `InMemoryNonceStore` could also tell two concurrent callers that the same nonce was fresh, if its earlier entry had
   just ended. It now removes only the entry that it read.
@@ -285,8 +287,9 @@ delegating from a delegated capability that has none.
   [What to do about a false or `403`](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete).
 - **Revoking again succeeds (#195).** A new request to revoke what is already revoked returned false. It now
   returns true, and the endpoint `200`, for a signer with authority, and the first record stays as it is.
-  Replaying a completed request is still refused. A record in the same scope that would lapse before the
-  capability expires, which only an operator can have written, is replaced by a permanent one.
+  A completed request that is sent again still returns false, with the exception described above for
+  GHSA-hphw-92vh-mr52. A record in the same scope that would lapse before the capability expires, which only an
+  operator can have written, is replaced by a permanent one.
 - **Checking a capability never deletes a revocation record (#195).** A check deleted a record past its `ExpiresAt`
   by its key. A revocation that replaced the record at that moment was deleted with it, after its signer had been told
   that it succeeded, and the capability worked again. A lapsed record is now only ignored.

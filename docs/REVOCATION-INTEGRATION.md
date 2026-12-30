@@ -50,8 +50,10 @@ Default endpoint contract:
   capability no longer verifies here, whichever of its proofs a holder keeps. There is one exception: if the id in the
   request is that of a root that this verifier trusts, the request revokes that root, whatever capability is presented
   with it. A new request for a capability
-  that is already revoked returns `200` too and leaves the first record as it is; a replayed one returns
-  `403`. A `403` can also follow a partial revocation; see
+  that is already revoked returns `200` too and leaves the first record as it is. A request that has returned `200`
+  returns `403` when it is sent again, with a rare exception, so
+  [`200` is not proof of first use](#true-is-not-proof-of-first-use).
+  A `403` can also follow a partial revocation; see
   [When a revocation is not complete](#when-a-revocation-is-not-complete).
 
 There is no status GET. The ZCAP specification and the Digital Bazaar reference stack define only
@@ -432,7 +434,7 @@ so a failed store write can be retried with the same request.
 While a request is fresh (until its `created` plus the verifier's `nonceWindow`, five minutes by default),
 anyone who captured it can re-post it:
 
-- **With another copy of the id.** That copy's scopes are recorded, and the replay is then refused.
+- **With another copy of the id.** That copy's scopes are recorded, and the answer is then `false`.
   For example, a co-signed capability revoked from a one-proof copy can also be revoked under its
   other signers.
 - **To another verifier that trusts the chain.** That verifier records it too.
@@ -441,3 +443,12 @@ Neither reaches beyond the signer's authority: the verifier must trust the chain
 must be allowed to revoke on it, so a replay can only widen a revocation the signer could have made.
 It never grants access. Binding the request to the copy is not planned
 ([#161](https://github.com/moisesja/zcap-dotnet/issues/161), closed as won't fix).
+
+#### `true` is not proof of first use
+
+`true`, and `200` from the endpoint, mean that the capability is revoked and recorded. They do not mean that this
+request was used for the first time. A request that has returned `true` returns `false` when it is sent again, with one
+exception: it returns `true` again if its own write or its nonce store call takes so long that the store has forgotten
+the first use by then, which is at least a minute after the request's date stops being accepted. The record is written
+before the nonce is used, and a slow store must not turn a recorded revocation into a failure. So do not count
+revocations by this answer, and do not let it start something that must happen only once.

@@ -3069,7 +3069,9 @@ public class VerificationService : IVerificationService
     /// The recorded RevokedBy is the authenticated verification method's bare DID. Replay keys
     /// on the request ID, so clients must mint a fresh ID for each request. Storage precedes nonce
     /// consumption to permit retries after store failures; a later replay denial does not undo a
-    /// completed write. Only null arguments throw; other failures return false.
+    /// completed write. True means revoked and recorded, not that the request was used for the first time: see
+    /// <see cref="IVerificationService.RevokeCapabilityAsync(Capability, Invocation)"/>.
+    /// Only null arguments throw; other failures return false.
     /// COMPLIANCE: MUST-21, SHOULD-07.
     /// </remarks>
     /// <param name="capability">The capability to revoke, with its full delegation chain (for authorization).</param>

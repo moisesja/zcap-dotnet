@@ -166,7 +166,8 @@ embedded parents (`VerificationServiceRevocationScopeTests`). A capability whose
 several chains is revoked on each one the revoker may revoke, and success is reported only
 when none is left on which it verifies (`RevocationOfEveryChainTests`), or could verify once a
 failed lookup works again (`UncheckedCoSignerRevocationTests`) or in another spelling of the
-same signed statements (`RespelledProofRevocationTests`). The spec defines no result for
+same signed statements (`RespelledProofRevocationTests`). Success is not proof that the request was
+used for the first time (`NonceLifetimeTests`). The spec defines no result for
 a revocation that is only partly possible. See
 [Revocation scope](../architecture.md#revocation-scope).
 

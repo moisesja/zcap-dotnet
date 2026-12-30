@@ -592,13 +592,15 @@ body. Records are written before the nonce is consumed, so a failed write can be
 with the same request. The request's age and its own `expires` are read again after the search, before
 anything is recorded, because the nonce cannot stop a write that comes before it. They are read once for
 all records, so that a date that passes meanwhile does not leave only some of the co-signers recorded. They
-are not read after the write: the record exists, so a slow store must not turn success into a failure. An
-incomplete revocation does not use up the nonce, so the same request can be sent again until its date is
+are not read after the write: the record exists, so a slow store must not turn success into a failure. This has one
+accepted consequence: a replay whose own write or nonce store call outlasts the nonce entry of the first use returns
+true as well. So true means that the capability is revoked and recorded, never that the request was used for the first
+time. An incomplete revocation does not use up the nonce, so the same request can be sent again until its date is
 no longer accepted.
 
 Because records come before the nonce, a captured request can be re-posted while it is fresh (until five
 minutes after its `created`, by default) with another copy of the id, which records that copy's scopes before
-the replay is refused, or sent to another verifier that trusts the chain, which records it too.
+the answer is false, or sent to another verifier that trusts the chain, which records it too.
 Every recorded scope still comes from a proof verified on a chain that verifier trusts, or
 would but for a proof's own expiry, and on which the signer may revoke, so a replay can only
 widen a revocation the signer could have made, and it grants nothing. This is accepted for

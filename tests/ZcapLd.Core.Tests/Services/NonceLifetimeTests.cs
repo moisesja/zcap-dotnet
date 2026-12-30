@@ -213,6 +213,37 @@ public class NonceLifetimeTests
         });
     }
 
+    // The accepted exception: records come before the nonce, so a slow store must not turn one into a failure.
+    [Theory(DisplayName = "True is no proof of first use: a revocation replay that outlasts the nonce entry is recorded and returns true")]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevocationReplay_ThatOutlastsTheNonceEntry_IsRecordedAndReturnsTrue(bool slowNonceStore)
+    {
+        var bed = await Bed.CreateAsync();
+        var created = DateTime.UtcNow - VerificationService.DefaultNonceWindow + Budget;
+        var request = await bed.SignAsync(Path.Revocation, created);
+        var verifier = bed.NewVerifier();
+        (await request(verifier)).Should().Be(VerificationOutcome.Valid, "control: the first use");
+        await bed.UndoRevocationAsync();
+        (await request(verifier)).Should().Be(VerificationOutcome.Replayed, "control: a replay without a delay");
+        await bed.UndoRevocationAsync();
+
+        // The date is still accepted when the replay arrives. During the slow call it runs out, and then the
+        // entry of the first use ends on the store's clock.
+        var answerAt = created + VerificationService.DefaultNonceWindow + Slack;
+        if (slowNonceStore)
+            bed.Nonces.AnswerAt = answerAt;
+        else
+            bed.Revocations.AnswerAt = answerAt;
+        bed.Nonces.ClockAtAnswer = bed.Nonces.Asked[0].End;
+        var outcome = await request(verifier);
+
+        outcome.Should().Be(VerificationOutcome.Valid, "the capability is recorded, and the answer says no more than that");
+        (await bed.IsRevokedAsync()).Should().BeTrue("the replay wrote the record again");
+        DateTime.UtcNow.Should().BeOnOrAfter(answerAt, "control: the date was no longer accepted when the store answered");
+        bed.Nonces.Asked.Select(asked => asked.Id).Should().HaveCount(3).And.OnlyContain(id => id == bed.Nonces.Asked[0].Id);
+    }
+
     // ─────────────────────────── Fixture ───────────────────────────
 
     public enum Lookup { DelegatorKey, SignerKey, Controller }
@@ -320,11 +351,17 @@ public class NonceLifetimeTests
 
     private sealed class RecordingNonceStore : INonceStore
     {
-        private readonly InMemoryNonceStore _inner = new();
+        private readonly AdjustableTimeProvider _clock = new();
+        private readonly InMemoryNonceStore _inner;
         private readonly List<(string Id, DateTime? End)> _asked = [];
+
+        public RecordingNonceStore() => _inner = new(_clock);
 
         /// <summary>When set, the store does its work and answers at this time.</summary>
         public DateTime? AnswerAt { get; set; }
+
+        /// <summary>When set, the time on the store's clock when it does its work, for a wait too long for a test.</summary>
+        public DateTime? ClockAtAnswer { get; set; }
 
         public IReadOnlyList<(string Id, DateTime? End)> Asked => _asked;
 
@@ -333,6 +370,7 @@ public class NonceLifetimeTests
             _asked.Add((nonce, expiresAt));
             if (AnswerAt is { } instant)
                 await UntilAsync(instant);
+            _clock.Fixed = ClockAtAnswer;
             return await _inner.TryMarkAsUsedAsync(nonce, expiresAt, cancellationToken);
         }
     }
