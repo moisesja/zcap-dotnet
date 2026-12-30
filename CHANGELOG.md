@@ -169,11 +169,71 @@ delegating from a delegated capability that has none.
     expired when the chain search reaches it does not count toward the limit of 16 chains, so it cannot hide a
     renewed one. Proofs that expire while the search is running can still count; a retry can then succeed.
   - A delegation whose proof has expired can still be revoked, and its delegator is recorded with the others.
+- **A successful revocation stops the capability (#195).** `RevokeCapabilityAsync` could return true, and the
+  ASP.NET endpoint `200`, while the capability kept working under another of its proofs. True now means that
+  chain and invocation verification refuse the presented capability, whichever of its proofs a holder keeps. (If the id
+  in the request is that of a root the verifier trusts, the request revokes that root, whatever is presented with it.)
+  - The proofs of one capability can name different copies of its parent. 6.0.1 recorded the first of those
+    chains only. Every chain on which the revoker may revoke is now recorded.
+  - A co-signer whose key, controller document or root could not be looked up was left out without a word to
+    the revoker. The answer is now false, what could be checked is recorded, and one Warning names the
+    delegators left out. The same request can be retried. This includes a co-signer whose proof is past its own
+    `expires`, which another verifier sharing the store may still accept.
+  - The answer is also false when the capability still verifies on a chain that the revoker may not revoke, or
+    when a delegator lies past the 16 chains searched. For the latter a Warning says what to do. A chain that 7.0.0
+    refuses only for a date that is missing or cannot be read counts too: a 6.x verifier that shares the store may
+    accept an `expires` that 7.0.0 cannot read.
+  - A proof by a signer that the parent does not list can never verify, so it does not hold the answer back,
+    and its key is no longer looked up.
+  - A signature covers what a proof states, not how the JSON spells it. A holder could respell a co-signer's
+    proof so that verification passed over it, and the revocation left that co-signer out. While the signature
+    still verifies, such a proof is now recorded or, when its chain cannot be read or verified, makes the
+    answer false.
+
+  [What to do about a false or `403`](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete).
+- **Revoking again succeeds (#195).** A new request to revoke what is already revoked returned false. It now
+  returns true, and the endpoint `200`, for a signer with authority, and the first record stays as it is.
+  Replaying a completed request is still refused. A record in the same scope that would lapse before the
+  capability expires, which only an operator can have written, is replaced by a permanent one.
+- **Checking a capability never deletes a revocation record (#195).** A check deleted a record past its `ExpiresAt`
+  by its key. A revocation that replaced the record at that moment was deleted with it, after its signer had been told
+  that it succeeded, and the capability worked again. A lapsed record is now only ignored.
+  - **Custom stores: lapsed records stay until your store removes them.** Do it outside of verification, in one
+    statement that removes a row only if it is still lapsed. Only records with an `ExpiresAt` are affected; signed
+    revocations write none. **A 6.x verifier that shares the store still deletes lapsed records**, so write no
+    records with an `ExpiresAt` until each verifier runs 7.0.0. What to do with those already there is in
+    [the store contract](docs/REVOCATION-INTEGRATION.md#3-persistence-strategies-for-revocation-registries).
+  - The library no longer calls `IRevocationStore.DeleteAsync`. It stays in the interface for your own tools.
+  - Checks only read, so they also work on a read-only replica of the store, where a lapsed record used to
+    cause `CouldNotVerify`.
+  - `InMemoryRevocationStore` removes lapsed records by itself, on one write in 100.
+- **A write that the store lost is no longer taken for a revocation (#195).** `RevocationService` reads each record back,
+  but it compared only the id and the scope. If the write was lost over a record that had lapsed or lapses
+  earlier, or if a concurrent write replaced it with such a record, the revocation was reported as done. The stored
+  record must now last as long as the one written: for good if that has no `ExpiresAt`, else until that date or
+  longer. Otherwise `RevokeAsync` throws `InvalidOperationException`, and a signed revocation returns false and can be retried.
+  - **Custom stores:** `UpsertAsync` has to replace an existing record, lapsed or not, and a record without `ExpiresAt`
+    has to come back without one. A date may be rounded by up to a second. A verifier that takes revocations has to read
+    the latest state, not a replica: it writes nothing if it finds a record that lasts.
+- **The end date of a revocation record means the same in every time zone (#195).** `IRevocationService.RevokeAsync`
+  took `RevocationRequest.ExpiresAt` as it came and compared it with UTC. At UTC-5, a record written with
+  `DateTime.Now.AddHours(2)` had already lapsed, and the capability still verified; east of UTC a record lasted too
+  long. Local time is now converted to UTC, and a date without a `DateTime.Kind` is taken as UTC, in a request and in
+  a record that a store returns. A store is always given UTC. Signed revocations have no end date and were not
+  affected. Check records that you wrote with a local time: a store may hold the wrong instant.
 - **A null proof member is refused (#176).** JSON null makes no RDF statement, so a holder could add
   `"expires": null` (or `domain`, `nonce`, `challenge`, …) to a signed proof without breaking the signature.
   A null extension member on any delegation or invocation proof is now `MalformedCapability`, a revocation
   request that carries one is refused, and signing over a parent that carries one throws
   `CapabilityValidationException`. To migrate, remove the member: the signature does not cover it.
+- **A co-signer's proof cannot be moved out of sight (#195).** If another stack signs a proof with a member that
+  names the capability embedded in that proof, a holder could move one of the embedded capability's proofs into
+  that member. The signature still verified, but the co-signer was no longer seen, so revoking the parent as
+  taken from the altered copy left the original valid. `capabilityChain` in an object nested in a capability or
+  proof member is now `MalformedCapability`, like the three terms of #175 above. An object as the `capability` of a
+  delegation proof now counts as nested too, so one that describes a whole capability, such as the root, is refused; an
+  id there still works. zcap never writes such a member. The original copy verifies and can be revoked as before. To
+  revoke a co-signed parent, verify the copy you take it from first.
 
 ### Changed
 

@@ -148,6 +148,30 @@ public sealed class SqliteRevocationStore : IRevocationStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Removes the records that lapsed before <paramref name="cutoff"/> (UTC). The library never deletes a record, so
+    /// call this from time to time, outside of verification. It is one statement on purpose: reading lapsed rows and
+    /// then deleting them by key could remove a revocation that replaced one of them in between.
+    /// </summary>
+    public async Task<int> DeleteLapsedAsync(DateTime cutoff, CancellationToken cancellationToken = default)
+    {
+        // Dates are stored in UTC and in one fixed format, so they sort as text.
+        const string sql = "DELETE FROM revocation_records WHERE expires_at <= $cutoff;";
+
+        await using var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(cancellationToken);
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue("$cutoff", UtcText(cutoff));
+        return await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    // As in the library, a date without a kind is UTC. ToUniversalTime alone would take it as local time.
+    private static string UtcText(DateTime value)
+        => (value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime())
+            .ToString("O", CultureInfo.InvariantCulture);
+
     private static void AddRecordParameters(SqliteCommand command, RevocationRecord record)
     {
         command.Parameters.AddWithValue("$revocationKey", record.Key);
@@ -155,12 +179,10 @@ public sealed class SqliteRevocationStore : IRevocationStore
         command.Parameters.AddWithValue("$scope", record.Scope.ToString());
         command.Parameters.AddWithValue("$rootCapabilityId", (object?)record.RootCapabilityId ?? DBNull.Value);
         command.Parameters.AddWithValue("$revokedBy", record.RevokedBy);
-        command.Parameters.AddWithValue("$revokedAt", record.RevokedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$revokedAt", UtcText(record.RevokedAt));
         command.Parameters.AddWithValue(
             "$expiresAt",
-            record.ExpiresAt.HasValue
-                ? record.ExpiresAt.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
-                : DBNull.Value);
+            record.ExpiresAt is { } expiresAt ? UtcText(expiresAt) : DBNull.Value);
         command.Parameters.AddWithValue("$reason", (object?)record.Reason ?? DBNull.Value);
         command.Parameters.AddWithValue(
             "$metadataJson",
@@ -299,11 +321,22 @@ public sealed class SqliteRevocationStore : IRevocationStore
         {
             using var insert = connection.CreateCommand();
             insert.Transaction = transaction;
+            // A row that is there already stays only if it lasts as long: the old table is dropped below, and
+            // a lapsed row would otherwise stand in for a revocation that still counts.
             insert.CommandText = """
-                INSERT OR IGNORE INTO revocation_records
+                INSERT INTO revocation_records
                 (revocation_key, capability_id, scope, root_capability_id, revoked_by, revoked_at, expires_at, reason, metadata_json)
                 VALUES
-                ($revocationKey, $capabilityId, $scope, $rootCapabilityId, $revokedBy, $revokedAt, $expiresAt, $reason, $metadataJson);
+                ($revocationKey, $capabilityId, $scope, $rootCapabilityId, $revokedBy, $revokedAt, $expiresAt, $reason, $metadataJson)
+                ON CONFLICT(revocation_key) DO UPDATE SET
+                    root_capability_id = excluded.root_capability_id,
+                    revoked_by = excluded.revoked_by,
+                    revoked_at = excluded.revoked_at,
+                    expires_at = excluded.expires_at,
+                    reason = excluded.reason,
+                    metadata_json = excluded.metadata_json
+                WHERE excluded.expires_at IS NULL AND revocation_records.expires_at IS NOT NULL
+                    OR excluded.expires_at > revocation_records.expires_at;
                 """;
             AddRecordParameters(insert, record);
             insert.ExecuteNonQuery();

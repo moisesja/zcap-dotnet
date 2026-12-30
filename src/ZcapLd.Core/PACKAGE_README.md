@@ -50,17 +50,20 @@ inherited caveats. Only invocation verification authorizes caveats; chain checks
 `VerificationPolicy.AllowTargetAttenuation` defaults to false; explicitly enable
 it for path/query narrowing. The target API must enforce parameter semantics.
 
-Use `IRevocationStore` and signed revocation requests. Replicated verifiers must
-share authoritative revocation state; there is no automatic polling of a URI
-supplied by a capability holder. `INonceStore` must likewise be shared when replay
-protection spans verifier instances.
+Use `IRevocationStore` and signed revocation requests. `RevokeCapabilityAsync` returns `true`
+only when chain and invocation verification refuse the presented capability from now on. `false` can follow a
+partial revocation, for example when a co-signer's key could not be looked up; the same request
+can then be retried. Replicated verifiers must share authoritative revocation state; there is no
+automatic polling of a URI supplied by a capability holder. `INonceStore` must likewise be
+shared when replay protection spans verifier instances.
 
 Revocation records are keyed by the capability id and a `RevocationScope`: the delegator that
 signed the capability (the DID of its delegation proof's verification method, as
 `bedrock-zcap-storage` keys them), the root, or, for migrated 5.x and operator records only,
 every chain. A forged copy of an id under another chain lands in the forger's scope, where no
 genuine chain looks. Custom `IRevocationStore`s key rows by `RevocationRecord.Key`, never by the
-id. See [Revocation scope](https://github.com/moisesja/zcap-dotnet/blob/main/architecture.md#revocation-scope).
+id. Since 7.0.0 the library never deletes a record: one past its `ExpiresAt` is ignored and stays until the store
+removes it, in one conditional statement and outside of verification. See [Revocation scope](https://github.com/moisesja/zcap-dotnet/blob/main/architecture.md#revocation-scope).
 
 Native AOT, trimming and .NET 10 file-based apps (`dotnet run app.cs`) are supported since 6.0.1; the
 package declares `IsAotCompatible` (#154). zcap's wire models serialize through source-generated metadata,

@@ -472,6 +472,7 @@ public class RestatedTermTests
     [InlineData("""{"allowedAction":"read"}""")]
     [InlineData("""{"invocationTarget":"https://example.com/other"}""")]
     [InlineData("""{"parentCapability":"urn:example:parent"}""")]
+    [InlineData("""{"capabilityChain":["urn:example:root"]}""")]
     public async Task NestedAuthorityTerm_Refused(string nested)
     {
         var (root, owner, holder) = await UnlimitedRootAsync();

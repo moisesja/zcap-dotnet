@@ -328,24 +328,65 @@ public class VerificationServiceRevocationScopeTests
 
     // ----- (i) a misbehaving store fails closed, and a failed write leaves the nonce unconsumed -----
 
-    [Fact]
-    public async Task StoreThatLosesWrites_FailsTheRevocationClosed_AndTheSameRequestSucceedsOnRetry()
+    // A row that is there already is not the one that was written: the lost write would have replaced it.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(-3600)]
+    [InlineData(1800)]
+    public async Task StoreThatLosesWrites_FailsTheRevocationClosed_AndTheSameRequestSucceedsOnRetry(int? priorLapsesInSeconds)
     {
         var owner = _dids.GenerateDidKey();
         var root = await RootAsync(owner, "https://example.com/lossy");
         var leaf = await DelegateAsync(root, _dids.GenerateDidKey());
-        var lossy = new LossyStore { LoseWrites = true };
-        var verifier = NewVerifier(_roots, new RevocationService(lossy));
+        var scope = RevocationScope.Delegated(owner);
+        var lossy = new LossyStore();
+        if (priorLapsesInSeconds is { } seconds)
+            await lossy.UpsertAsync(new RevocationRecord
+            {
+                CapabilityId = leaf.Id, Scope = scope, RevokedBy = "did:example:operator",
+                RevokedAt = DateTime.UtcNow.AddHours(-2), ExpiresAt = DateTime.UtcNow.AddSeconds(seconds)
+            });
+        lossy.LoseWrites = true;
+        var nonces = new InvokerKeyOutcomeTests.CountingNonceStore();
+        var verifier = new VerificationService(
+            _dids, new RevocationService(lossy), nonces, relationshipResolver: _dids, rootResolver: _roots);
         var request = await _signing.SignRevocationAsync(leaf.Id, owner, leaf.InvocationTarget);
 
         (await verifier.RevokeCapabilityAsync(leaf, request)).Should().BeFalse(
-            "the record did not read back under its key, so nothing was revoked");
-        (await verifier.VerifyCapabilityChainDetailedAsync(leaf)).Outcome.Should().Be(VerificationOutcome.Valid);
+            "no record that lasts read back under the key, so nothing was revoked for good");
+        nonces.Writes.Should().Be(0);
+        (await verifier.VerifyCapabilityChainDetailedAsync(leaf)).Outcome.Should().Be(
+            priorLapsesInSeconds > 0 ? VerificationOutcome.Revoked : VerificationOutcome.Valid);
 
         lossy.LoseWrites = false;
         (await verifier.RevokeCapabilityAsync(leaf, request)).Should().BeTrue(
             "the replay nonce is consumed only after a confirmed write, so the same request can be retried");
         (await verifier.VerifyCapabilityChainDetailedAsync(leaf)).Outcome.Should().Be(VerificationOutcome.Revoked);
+        (await lossy.GetAsync([scope.KeyFor(leaf.Id)])).Should().ContainSingle().Which.ExpiresAt.Should().BeNull();
+        nonces.Writes.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task OperatorsShorterWriteDuringARevocation_FailsIt_AndTheSameRequestSucceedsOnRetry()
+    {
+        var owner = _dids.GenerateDidKey();
+        var root = await RootAsync(owner, "https://example.com/concurrent");
+        var leaf = await DelegateAsync(root, _dids.GenerateDidKey());
+        var store = new LossyStore();
+        var service = new RevocationService(store);
+        var verifier = NewVerifier(_roots, service);
+        var request = await _signing.SignRevocationAsync(leaf.Id, owner, leaf.InvocationTarget);
+        store.AfterNextWrite = () => service.RevokeAsync(new RevocationRequest
+        {
+            CapabilityId = leaf.Id, Scope = RevocationScope.Delegated(owner), RevokedBy = "did:example:operator",
+            ExpiresAt = DateTime.UtcNow.AddMinutes(5)
+        });
+
+        (await verifier.RevokeCapabilityAsync(leaf, request)).Should().BeFalse("the record that is left lapses in five minutes");
+        (await verifier.RevokeCapabilityAsync(leaf, request)).Should().BeTrue();
+
+        (await store.GetAsync([RevocationScope.Delegated(owner).KeyFor(leaf.Id)])).Should().ContainSingle()
+            .Which.ExpiresAt.Should().BeNull();
     }
 
     [Fact]
@@ -706,9 +747,18 @@ public class VerificationServiceRevocationScopeTests
         private readonly InMemoryRevocationStore _inner = new();
 
         public bool LoseWrites { get; set; }
+        public Func<Task>? AfterNextWrite { get; set; }
 
-        public Task UpsertAsync(RevocationRecord record, CancellationToken cancellationToken = default)
-            => LoseWrites ? Task.CompletedTask : _inner.UpsertAsync(record, cancellationToken);
+        public async Task UpsertAsync(RevocationRecord record, CancellationToken cancellationToken = default)
+        {
+            if (!LoseWrites)
+                await _inner.UpsertAsync(record, cancellationToken);
+            if (AfterNextWrite is { } meanwhile)
+            {
+                AfterNextWrite = null;
+                await meanwhile();
+            }
+        }
 
         public Task<IReadOnlyList<RevocationRecord>> GetAsync(IReadOnlyCollection<string> keys, CancellationToken cancellationToken = default)
             => _inner.GetAsync(keys, cancellationToken);

@@ -45,9 +45,18 @@ decide.
 
 **Proof sets and ancestry**
 - Strip, swap, reorder or duplicate a proof, or its `verificationMethod`, at the leaf and one level deeper.
+- Respell a genuine proof without touching a signed statement: an id as `{"id": …}`, a term as its IRI, an array of
+  one, a null in an array, a blank node identifier as `id`, an embedded parent without its `@context`. Then ask what
+  the verifier no longer sees.
+- A proof that leads to two chains, the first refused for good. What the second one says must still count.
+- A forged leaf proof below an ancestor or a root that cannot be looked up, and a genuine one there. Only the
+  signature tells them apart, and the walk ends before it.
+- A resolver that throws on what a junk proof names. What is remembered from it must not decide for a genuine signer.
 - A junk proof beside a valid one, in both positions. The valid one must still pass, unless the junk is unsupported
   content, which refuses the whole capability by design.
 - Enough expired proofs to fill the 16-chain limit before the valid one, at the leaf and in an embedded parent.
+- The same with whatever one path follows and another does not. One junk proof in front, whose embedded parent repeats
+  its own proof 15 times in another spelling, costs verification one chain and a more lenient reader all sixteen.
 - A revoked ancestor re-presented with its proof removed or re-signed, and one revoked under only one co-signer.
 
 **Invocation and revocation**
@@ -58,6 +67,13 @@ decide.
   for a path that skips a date it cannot read. Such a capability must stay revocable.
 - Alternate holder-chosen fields (`created`, invocation id) to reset a caveat handler's budget.
 - Revoke with a root the caller supplies, and with a root unrelated to the capability.
+- A revocation that returns `true` while a copy with any subset of the presented proofs verifies, now or once an
+  outage ends: a co-signer, a second parent copy or a root that cannot be looked up, 17 chains, a record that lapses.
+- The reverse: a holder or an outsider who keeps a revocation from ever returning `true`.
+- A store that pauses between its read and its return, with a write in the pause. Look for a read followed by a delete
+  or a write by key: it acts on whatever the key holds by then.
+- A store that loses, delays, reorders, rounds or replays a write while the key already holds a lapsed or shorter record.
+  "A record is there" does not mean that this one is.
 
 **Malformed input** (raw strings, in Development and in Production; expect a 4xx with a fixed message and no exception detail)
 - A duplicate key at the top level and nested, `[]`, `{}`, `null` members, wrong JSON types, a lone surrogate, an

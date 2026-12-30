@@ -273,7 +273,9 @@ Use `ZcapLd.AspNetCore` when your runtime is ASP.NET and you want ready-made min
 
 - Register services via `AddZcapServices()` (the POST/revoke endpoint resolves `IVerificationService`)
 - Map routes via `MapZcapRevocationEndpoints(...)`
-- POST a signed `{ capability, signedRevocation }`; the endpoint returns `403` if unauthenticated/unauthorized
+- POST a signed `{ capability, signedRevocation }`; the endpoint returns `200` once the capability no longer
+  verifies here, and `403` if the request is unauthenticated or unauthorized, or if a proof of the capability
+  could still be used ([what to do then](docs/REVOCATION-INTEGRATION.md#when-a-revocation-is-not-complete))
 - Override route prefix when needed (for example `/wallet/revocations`)
 - Address a capability as `/zcaps/revocations/{encodeURIComponent(capabilityId)}`; the endpoint decodes it
   exactly once, so a root id (`urn:zcap:root:https%3A%2F%2F…`) is encoded twice in the URL
@@ -298,6 +300,10 @@ Configure storage via `IRevocationStore`:
 - smart-contract/oracle-backed stores for decentralized persistence
 - hybrid cache + durable store composites for high-throughput workloads
 
+In a custom store, `UpsertAsync` replaces an existing record, lapsed or not. The service reads each record back, and the
+revocation fails unless it lasts as long as asked. The store also removes lapsed records: the library ignores a record
+past its `ExpiresAt` but never deletes one.
+
 Full developer guide: [`docs/REVOCATION-INTEGRATION.md`](docs/REVOCATION-INTEGRATION.md)
 
 ## Native restrictions and verifier policy
@@ -307,8 +313,8 @@ uses `expires`, `allowedAction`, and `invocationTarget` to restrict delegated au
 Without a caveat registry, `caveat` fields are rejected, including unknown types, empty arrays
 and null values, throughout embedded chains. Equivalent absolute-IRI/prefixed keys and nested
 restriction nodes are rejected too: an object inside a capability may not carry that capability's
-own id, or an `allowedAction`, `invocationTarget` or `parentCapability`. A new capability may not name
-its own id in an extension member. Capability/proof contexts are limited to zcap/v1, the
+own id, or an `allowedAction`, `invocationTarget`, `parentCapability` or `capabilityChain`. A new capability may not
+name its own id in an extension member. Capability/proof contexts are limited to zcap/v1, the
 supported proof-suite contexts and, when enabled, the generated caveat contexts. Inline aliases
 are unsupported. Profile inspection is bounded to depth 64 and 65,536 visited values per scan;
 exceeding those limits produces a distinct resource-limit diagnostic. There is no remote

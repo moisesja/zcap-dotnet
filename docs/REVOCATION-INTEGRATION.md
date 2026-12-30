@@ -46,7 +46,13 @@ Default endpoint contract:
   signed via ISigningService.SignRevocationAsync> }`. The endpoint verifies the signature
   (authentication) and that the signer controls the capability or an ancestor (authorization).
   Returns `200` on success, `403` when unauthenticated/unauthorized, `400` on a malformed body or a
-  route/body capability-id mismatch. There is **no** bare-`revokerDid` path.
+  route/body capability-id mismatch. There is **no** bare-`revokerDid` path. `200` means that the
+  capability no longer verifies here, whichever of its proofs a holder keeps. There is one exception: if the id in the
+  request is that of a root that this verifier trusts, the request revokes that root, whatever capability is presented
+  with it. A new request for a capability
+  that is already revoked returns `200` too and leaves the first record as it is; a replayed one returns
+  `403`. A `403` can also follow a partial revocation; see
+  [When a revocation is not complete](#when-a-revocation-is-not-complete).
 
 There is no status GET. The ZCAP specification and the Digital Bazaar reference stack define only
 the POST, and once records are scoped to the delegator that signed a capability (#158) a bare id
@@ -71,6 +77,96 @@ capability is recorded under the delegator that signed it; see "Revocation scope
 Runnable demo:
 
 - `examples/ZcapLd.RevocationEndpointsDemo/README.md`
+
+### When a revocation is not complete
+
+A capability can carry the proofs of several delegators, and each is revoked under its own record.
+`RevokeCapabilityAsync` returns `false`, and the endpoint `403`, while the capability could still verify
+under one of them (#195). What the signer may revoke and the verifier could check is recorded anyway. The
+status does not tell these cases apart. The log does: the cases with a Warning below say so, and the others log
+their reason at `Debug`, because any client can cause them.
+
+- **A co-signer could not be checked**, because a key, a controller document or a root could not be looked
+  up. One Warning names the delegators: `The revocation of … omits a co-signer that could not be checked`.
+  Send the same request again. Once it is no longer fresh (five minutes by default), sign a new one.
+- **The co-signer stays unreachable.** Anyone who holds the capability can add a proof under the name of a
+  controller of its parent, and only that controller's key shows whether it is genuine. A holder with another
+  capability can even delegate a copy of the parent to a controller they made up. An operator who
+  wants it revoked either way writes a record with `IRevocationService.RevokeAsync` for the capability id,
+  without `ExpiresAt`. The next signed request then returns `true`. A record that is already in that scope is
+  replaced, so one with an `ExpiresAt` can shorten it. A revoker can also send the capability
+  without that proof: `true` then covers that copy, and a genuine proof of the co-signer stays usable.
+
+  **Do not copy the scope of that record from the log.** Take the capability as it was issued, find the proof
+  of the delegator that the Warning names, and use `RevocationScope.ForDelegationProof(<that proof>)`. A record
+  for any other text has another key and does not stop that proof. A name in the Warning that ends in `… (shortened)` was
+  cut after 4,096 characters.
+
+  Check the parent and the delegator before you write the record:
+
+  - *You know the parent, and the delegator is one of its controllers or owns a key that a controller's document
+    lists.* Write the record, also if the capability as issued has no proof by that delegator: it can sign the same
+    capability later. Then take the scope from the proof in the copy that you have.
+  - *You do not know the parent.* The holder may have delegated it, and then chose its controllers and the id of the
+    capability. The record stops every link with this id that the delegator signed, so it could stop a genuine
+    capability of theirs elsewhere. Revoke that parent, or the holder's own capability above it, instead.
+  - *You know the parent, and the delegator is neither.* Drop the proof.
+- **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
+  verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
+  altered after it was signed: revoke the copy as it was issued. If that copy has no proof by this delegator, or
+  gives the same answer, write a record for it or drop the proof, after the checks above. Verification does not refuse
+  a capability because one of its proofs is bad: its other proofs still count. So a revocation records what it can
+  confirm, and returns `false` as long as it cannot be sure of the rest. A change that breaks the co-signer's own signature in the copy, such
+  as an undefined member or a suite context left out of `@context`, is not told apart from a forged proof. The answer
+  can then be `true`, for that copy only, as if the proof had been left out. So revoke the capability as it was issued.
+- **The copy is refused as a whole**, for example because a proof has a null member or was moved into a nested
+  object. Verification refuses that copy too, and nothing is recorded. Revoke the copy as it was issued.
+- **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
+  has to revoke it. That delegator can be the holder, who can add a proof on a chain of their own under any
+  root that you trust. What the signer may revoke is recorded then too, and the copy without that proof returns
+  `true`.
+- **An ancestor is only suspended**, by an operator's record that lapses before the capability expires. If every chain
+  is suspended, nothing is recorded. Send the request again when that record has lapsed, or revoke the ancestor for good.
+  Below an ancestor that is revoked for good the answer is `false` too, because the capability is stopped already and
+  nothing is recorded. To have a record for each capability of a chain, start with the last one.
+- **More than 16 chains.** The Warning says so and names up to 16 delegators that are not recorded, starting with
+  those that the parent lists as controllers, and says if there are more. A chain that
+  verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
+  parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
+  for it, after the checks above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
+  Delegators that do have a record are not limited: each costs one read of the store, or two if its record lapses
+  before the capability does. Only the size of the request bounds their number, and the endpoint reads at most 1 MB.
+  One permanent `RevocationScope.Unscoped` record answers for
+  all of them with one read, but it revokes the id on every chain.
+
+A capability whose own `expires` is missing or cannot be read is refused, but it can be revoked. It counts as one that
+never expires, so only a record without a date settles it, its own or an ancestor's. A chain that is refused only
+because a date is missing or cannot be read, on a capability or on a proof, still counts: a 6.x verifier that shares the
+store may accept an `expires` that 7.0.0 cannot read.
+
+A proof past its own `expires` counts like the others: this verifier refuses it, but one with a slower clock, or a 6.x
+verifier that shares the store, does not. Only a chain that has expired in this way is left out of account if the signer
+has no authority over it, or if an ancestor's record suspends it. Proofs that have already expired never keep a valid
+chain from being recorded. If the delegator of an expired chain cannot be reached any more, send the copy without the
+proofs that lead to it, also when the date that has passed is on a parent's proof. That returns `true` if the signer may
+revoke every chain that is left.
+
+A proof by a signer that the parent does not list never verifies, so it does not hold a revocation back within the
+limit of 16 chains. There are two exceptions, in which the signature decides: the proof holds the revocation back if it
+verifies or if its key cannot be looked up.
+
+- A controller of the parent cannot be asked, and its document might list the signer. That includes a controller
+  whose DID method has only a key resolver registered, until one that implements
+  `IVerificationRelationshipResolver` replaces it.
+- The chain gives no answer above the capability, because a root or an ancestor's signer or controller could not be
+  looked up, or because it cannot be read.
+
+A resolver decides what counts as an answer. `CapabilityValidationException` without an inner exception, and
+the resolution errors `notFound`, `invalidDid`, `invalidDidUrl`, `methodNotSupported` and
+`representationNotSupported`, mean that the proof can never verify. A resolver that reports an outage that
+way lets a revocation succeed without that co-signer. NetDid's did:webvh resolver returns `notFound` for an
+outage too. A DID document that does not list the signer's key at that moment and a root resolver that returns
+null are answers as well. If one of them changes later, revoke again.
 
 ## 2. Expose Revocation in Other Ways
 
@@ -130,6 +226,10 @@ public sealed class RevocationApplicationService
 }
 ```
 
+`ExpiresAt` says when the record lapses; without it, it never does. `RevokeAsync` accepts any `DateTime.Kind`: local
+time is converted to UTC, and a date without a kind is taken as UTC. A store may round it by up to a second, so leave it
+out to stop a capability for good.
+
 A record is keyed by `RevocationRecord.Key`, an opaque digest of the id and its scope. Two records for
 one id in different scopes are distinct; a lookup in a scope also sees the id's unscoped record.
 
@@ -150,6 +250,8 @@ Use `InMemoryRevocationStore`:
 var revocationService = new RevocationService(new InMemoryRevocationStore());
 ```
 
+It removes lapsed records by itself, on one write in 100.
+
 ### Strategy B: Relational/NoSQL Store
 
 Implement `IRevocationStore` and register it. The contract (#158):
@@ -161,11 +263,31 @@ Implement `IRevocationStore` and register it. The contract (#158):
   so collation does not matter, but compare them exactly.
 - Persist every field, including `Scope` (its text form, `RevocationScope.ToString()` /
   `RevocationScope.Parse`), and return records unchanged. `RevocationService` refuses a returned
-  record whose key it did not request or whose stored id and scope disagree with its key, and reads
-  each record back after writing it, so a store that drops or rewrites the scope fails verification
-  closed instead of widening a revocation.
+  record whose key it did not request or whose stored id and scope disagree with its key, so a store
+  that drops or rewrites the scope fails verification closed instead of widening a revocation.
+- **`UpsertAsync` replaces the whole row**, also one that has lapsed. An insert that keeps an existing row, such as
+  `ON CONFLICT DO NOTHING`, loses the revocation. The service reads each record back after writing it. Unless the store
+  returns that id and scope with a record that lasts as long as the one written, the revocation fails, and the same
+  request can be sent again (#195). That happens when a write is lost or not visible yet, and when another writer replaces
+  the record in between with one that lapses earlier.
+- **Dates are written in UTC.** They may come back with any `DateTime.Kind`; one that is unspecified is taken as UTC. A
+  column with fewer digits may round `ExpiresAt` by up to a second. A record without `ExpiresAt` never lapses, so store
+  it as null, not as a date far away.
 - `GetAsync(keys)` returns the records stored under any of the given keys (a few dozen at most,
-  two per chain link); `DeleteAsync(key)` removes one row.
+  two per chain link).
+- **Lapsed records stay until your store removes them.** Since 7.0.0 the library never deletes a record: it
+  ignores one past its `ExpiresAt`, and a revocation replaces it (#195). Only records with an `ExpiresAt` lapse, and
+  a signed revocation writes none, so many stores need no cleanup. If yours does, run it outside of
+  verification, as one statement that removes a row only if it is still lapsed. Do not read lapsed rows first and
+  then delete them by key: a revocation written in between would be deleted, and the capability would verify again after
+  the revoker was told `true`. If several verifiers share the store, leave a margin for the slowest clock. A 6.x
+  verifier still deletes lapsed records that way. While one shares the store, write no records with an `ExpiresAt`.
+  Delete the lapsed ones that are already there, and replace the others with records without a date.
+- `DeleteAsync(key)` removes one row. The library does not call it. It is for your own tools, for example to take back a
+  revocation that was made by mistake. The capability can verify again afterwards.
+- Checking a capability only reads, so a verifier that takes no revocations can use a read-only replica. Mind its lag:
+  a revocation counts there once it has been replicated. A verifier that takes revocations has to see the latest state,
+  also what others wrote and deleted: if it finds a record that lasts in the delegator's scope, it writes nothing.
 - Upgrading from 5.x: migrate each bare-id row to a record with `Scope = RevocationScope.Unscoped`
   and `Key = RevocationScope.Unscoped.KeyFor(capabilityId)`. Unscoped records apply to their id on
   every chain, so recorded revocations keep working; new signed revocations are always scoped.
@@ -182,12 +304,17 @@ public sealed class SqlRevocationStore : IRevocationStore
         => Task.FromResult<IReadOnlyList<RevocationRecord>>([]); // SELECT … WHERE revocation_key IN (…), Scope = RevocationScope.Parse(row.scope)
 
     public Task DeleteAsync(string key, CancellationToken cancellationToken = default)
-        => Task.CompletedTask; // DELETE … WHERE revocation_key = key
+        => Task.CompletedTask; // DELETE … WHERE revocation_key = key; for your own tools, the library does not call it
+
+    // Not part of the interface. Run it on a schedule, with a cutoff an hour in the past, for example.
+    public Task DeleteLapsedAsync(DateTime cutoff, CancellationToken cancellationToken = default)
+        => Task.CompletedTask; // DELETE … WHERE expires_at <= cutoff, as one statement
 }
 ```
 
 The contract tests in `tests/ZcapLd.AspNetCore.Tests/RevocationStoreContractTests.cs` run against
-the in-memory and SQLite stores; run them against yours.
+the in-memory and SQLite stores; run them against yours. In the demo, `SqliteRevocationStore.DeleteLapsedAsync` and
+`LapsedRevocationCleanup` show the cleanup.
 
 ASP.NET adapter registration:
 
@@ -210,8 +337,10 @@ Implement `IRevocationStore` as a composite:
 
 - Read-through cache for `GetAsync`, keyed by record key
 - Durable write-through in `UpsertAsync` (the service reads the key back immediately, so the
-  cache must not serve a stale miss for a key just written)
-- Coordinated delete/expiration cleanup by exact key
+  cache must not serve a stale miss for a key just written). Write the durable store first and let its errors through:
+  the cache answers the read-back, so nothing else notices that the durable write was lost. If several instances have a
+  cache, a write or a delete by one of them has to remove the entry from all
+- Cleanup of lapsed records in the durable store, as in Strategy B; a cache entry must not outlive a write to its key
 
 ## 4. Revocation across verifier instances
 
@@ -261,8 +390,7 @@ URLs as trusted revocation policy.
 
 - `VerificationService` checks revocation during proof, chain, and invocation verification, after
   each link's delegation proof verifies and under that proof's delegator.
-- `RevocationService` treats expired revocation records as inactive and deletes them on read, by
-  exact key.
+- `RevocationService` ignores a revocation record past its `ExpiresAt` and never deletes one; see Strategy B.
 - For production, implement authorization policy in your endpoint/service boundary to validate who is allowed to revoke.
 
 ### Security note — `reason`/`metadata` are signed but informational (6.0.0)

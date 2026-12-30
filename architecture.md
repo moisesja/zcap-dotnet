@@ -81,15 +81,20 @@ ZCAP specification limits. Extension JSON is scanned too:
 JSON-LD nesting or a nested object sharing the capability ID can contribute the
 same restricted RDF property.
 
-RDFC signs statements, not their position in the JSON, so three rules keep a capability's own terms where the
-model reads them (#175). The first two apply to signing and verification, to embedded ancestors and trusted roots:
+RDFC signs statements, not their position in the JSON, so three rules keep a capability's own terms and proofs
+where the model reads them (#175, #195). The first two apply to signing and verification, to embedded ancestors and trusted roots:
 
 - An object nested in a capability's extension members, at any depth, may not carry that capability's id.
   Otherwise, where the delegator signed a reference to that id (`"publicAlias": "<own id>"`), a holder could move
   `allowedAction` or `expires` under it.
-- `allowedAction`, `invocationTarget` and `parentCapability` may appear only on a capability or its proof. The id
-  rule cannot see the case where a capability describes a second one that refers back to it: the holder writes
-  the second at the top and nests the first, whose id then differs from the outer one. `controller` and `expires`
+- `allowedAction`, `invocationTarget`, `parentCapability` and `capabilityChain` may appear only on a capability or
+  its proof. The id rule cannot see the case where a capability describes a second one that refers back to it: the
+  holder writes the second at the top and nests the first, whose id then differs from the outer one. Nor can it see
+  a proof member that names the capability embedded in that proof. There a holder can put an object and move one of
+  the embedded capability's proofs into it: the signature still verifies, but the co-signer is gone from the model,
+  so revoking the parent as taken from that copy misses the co-signer's scope (#195). `capability` on a delegation
+  proof is such a member too; only an invocation or revocation proof embeds a capability there. Only proofs can
+  move that way, because the embedded capability's own signature covers its other terms. `controller` and `expires`
   are not on this list. Verification-method objects carry `controller`, and the id rule keeps both from being
   hidden.
 - `SignCapabilityAsync` refuses a capability that names its own id in any extension member, even as a string,
@@ -358,10 +363,10 @@ delegation-`created` checks and a delegation proof's own `expires` so removing a
 possible; it does not exempt unsupported caveats (caveat integrity stays required; caveat policy is
 skipped). A co-signer whose proof has expired is recorded with the others, because a verifier with a
 slower clock, or a 6.x one that shares the store, still accepts that proof. Revocation therefore
-follows expired proofs, and they count toward its 16 chains. The revocation request's own
-`expires` is enforced.
-A chain that is past a capability's own `expires`, or already revoked, cannot authorize a new
-revocation record.
+follows expired proofs too, in a second walk with its own limit of 16 chains, so that proofs which
+have already expired cannot keep a live chain from being recorded (#195). The revocation request's own
+`expires` is enforced. A chain that is past a capability's own `expires`, or has a revoked ancestor,
+cannot authorize a new revocation record.
 Revoking a root authorizes against the trusted root
 (explicit or resolved), never the request's copy: a root-only chain has no delegation
 proof, so the caller's `controller` is never consulted. Whether an id is a root is decided
@@ -411,12 +416,8 @@ submitted to the verifier for the invocation target and stored until the capabil
   before `#`). A verifier looks each link up under the delegator of the proof it has just
   verified. The signed revocation path records the delegator of the proof the accepted
   chain followed, plus every co-signer whose proof names the same chain and verifies, so a
-  proof set cannot be revived by dropping the recorded signer's proof. A co-signer whose key
-  lookup raises `OperationCanceledException`, as an `HttpClient` timeout does, fails the
-  revocation, which can be retried. One whose lookup fails in another way, a
-  `TimeoutException` or a wrapped timeout included, is left out of the record and logged as a
-  Warning, unless another of their proofs verifies. A copy carrying only the omitted proof
-  stays usable until it is revoked too.
+  proof set cannot be revived by dropping the recorded signer's proof. When the proofs name
+  several chains, it records each one on which the revoker may revoke (see below).
 - `Root`: a root capability, authorized through the trust boundary (#155).
 - `Unscoped`: applies to the id on every link. Only migrated 5.x records and operator
   writes through `IRevocationService.RevokeAsync` are unscoped; the signed path never
@@ -427,18 +428,109 @@ the forger's scope, where no genuine chain looks. Writing a record in delegator 
 needs a chain link signed by D's key, and D may already revoke what it delegated. The
 residual cases match the reference stack: a delegator that issues two children with one id
 (the library mints `urn:uuid` ids); a holder who re-routes a revoked capability under
-another chain they already hold, which grants nothing they lacked; a proof set naming
-several chains, which is revoked on the chain the request presents; and verifiers that
-share a store but disagree on what a root id means. Because a delegation proof's own `expires`
-does not bar a revocation (#176), the first and third cases include a chain that has lapsed that
-way: a controller named only in an older copy of a parent, reissued under the same id, can still
-revoke a child of the newer copy, and a request that presents a lapsed chain before a live one is
-recorded on the lapsed one. Two further consequences are
+another chain they already hold, which grants nothing they lacked; a capability that also
+verifies on a chain the request does not present; and verifiers that share a store but
+disagree on what a root id means. The first case includes a parent whose older copy has
+lapsed by its proof's own `expires`, which does not bar a revocation (#176): a controller named
+only in that copy can still revoke a child of the newer copy. Two further consequences are
 documented on `RevokeCapabilityAsync`: a capability co-signed by several co-controllers
 and revoked from a one-proof copy stays alive under the other signer's proof until that
 proof or co-controller revokes it, and a revoked delegated id re-presented as a
 self-asserted root is not matched, which matters only to an application that accepts a
 holder-supplied root object.
+
+A successful signed revocation means that chain and invocation verification refuse the presented
+capability on that verifier, whichever of its proofs a holder keeps (#195). An id that the verifier's root resolver
+knows means that root: the request revokes the root, whatever capability is presented with it. The proofs of a leaf can name different
+copies of its parent, so the revocation walks every chain that verification would follow, not
+only the first that matches, and judges the revoker on each: controlling a link of one chain
+gives no authority over a chain that another delegator closed.
+
+The first walk reads the copy exactly as verification does and tries the same chains in the same
+order. That gives the rule to keep: whatever verification accepts within its limit of 16 chains, the
+revocation reaches within the same limit, whatever a holder adds to the copy. A second walk, with its
+own limit, adds what verification does not follow in this copy but may accept elsewhere. It runs only
+when the first met a proof past its own `expires`, which a verifier with a slower clock might still
+accept, a proof whose own `expires` cannot be read, or something written differently from the way it was
+signed (see below). Such proofs can add any number of chains, so a live chain must never depend on that walk.
+
+If a walk was cut short, a check failed or a chain could not be read, one more pass takes the leaf's
+other proofs that name the first granted chain, embedded parent included, and stops after 16
+failures. It starts with the signers that the parent lists as controllers. The call returns false, keeps what it recorded and does not consume the nonce when:
+
+- a live chain is not the revoker's to revoke, or is only suspended by an ancestor's record that
+  lapses before the capability expires. A chain that only a missing or unreadable date closes, on a
+  capability or on a proof, counts too: a 6.x verifier on the same store may accept an `expires` that cannot
+  be read here. One that is past a proof's own `expires` does not;
+- a lookup failed: a signer's key, a controller document or a root, also for a proof past its own
+  `expires`, which another verifier sharing the store may still accept. If it failed above the leaf, the
+  leaf's own signature was not reached, so it is checked, and one that does not verify settles the
+  proof. "Not checked" belongs to the delegator's scope. Only a record in that scope settles it, from
+  another proof of the same signer, from an earlier call or from an operator, because the store key
+  has no chain in it: the record then covers every chain that signer closed. A refusal on another
+  chain settles nothing, since it was judged against another parent;
+- either walk was cut short, and a delegator on the leaf is not recorded;
+- a proof names a chain that this verifier refuses to read, and its signature verifies or its key
+  cannot be looked up. RDFC signs statements, not their spelling, so a holder can write a genuine
+  proof in a form that is refused (the root reference as an object, an embedded parent without its
+  own `@context`, a value as an array of one) and keep the original. The signature is checked for the
+  proofs of this kind that the walks reached. One that does not verify counts as junk, even if it is a
+  genuine proof with a member added that no context defines, or whose suite context was taken out of the
+  capability's `@context`: the copy then says no more about that signer than one from which the proof was
+  removed;
+- the same for a chain on which a signature above the leaf does not verify, also when the leaf's proof
+  led to other chains as well. DataProofs refuses some proofs for the way they are written, and its answer
+  does not differ from the one for a forged proof.
+
+Three spellings need no such rule, because the second walk reads them the way they were signed: a
+delegation purpose written as an IRI, a null in a `capabilityChain` or an `allowedAction`, which RDFC
+drops, and a blank node identifier as a proof's `id`, which adds no statement. Verification passes over
+the first and refuses the others. To attenuation, a null among the parent's actions looks like an action
+that the grandparent does not allow. The same walk reads a chain entry of a type that only code can set,
+such as a `JsonNode`, as the JSON it stands for.
+
+One Warning per call names the delegators left out for a failed lookup, an unreadable chain or the
+limit, and for the limit it also says what to do. It names up to 16 and says when there are more. The
+controllers of the first recorded chain's parent come first. A co-signer under another copy of the parent, or one
+whose key belongs to a DID that the parent does not list, has no such place, so junk can take the 16. A name
+longer than 4,096 characters is cut and marked `… (shortened)`. If the limit is reached and nothing could be
+recorded, a Warning says that instead.
+
+Past the limit the records of the remaining delegators are read one delegator at a time, because
+`IRevocationService` has no call that returns several records. The reads stop once 17 are missing, one more than the Warning
+names. A delegator with a record of its own costs one read, or two if that record lapses before the
+capability, and only the size of the request bounds how many there are. An unscoped record that lasts settles all
+of them with one read. These reads come after the revoker's authority over one of the chains has been verified.
+
+A proof that can never verify does not count, or a junk proof whose host never answers would keep
+a revocation from succeeding. So a revocation asks the controllers of the parent, which is
+verified by then, before it looks up the signer's key, where verification checks the signature
+first. If all refuse, the key is not looked up. If some give no answer, the signature is checked next, and one
+that does not verify settles the proof. A holder who wants a `false` can still get one, because each of these might be genuine: a
+forged proof under the name of a listed controller, while that controller cannot be reached; the
+same under a copy of the parent that the holder delegated from another capability of their own,
+with a controller they chose; a proof on a chain that gives no answer, whose signature verifies or
+whose signer cannot be looked up; a chain of their own under any trusted root; more chains than
+the limit. The chain on which verification accepts the copy is recorded in each case, and so is everything else
+that could be checked. The copy without that proof can be revoked.
+
+What is an answer and what is a fault follows the resolver contracts: a resolver that reports an
+outage as `notFound` lets the revocation succeed without that co-signer. An answer holds for that
+moment: a DID document that lists the signer's key later, or a root that is registered later, can
+bring a refused chain to life.
+
+A controller that refuses a signer is not asked about that signer again, one that gives no answer is
+asked about it at most twice, and a root that cannot be looked up once per walk. No answer about one
+signer says nothing about another: a resolver may throw on what a holder wrote as a junk proof's
+`verificationMethod`, and the genuine signer and the revoker still have to be judged. A capability
+under a parent with n controllers can cost up to n questions for each proof examined, but no more than
+16 unanswered ones for a proof whose signature does not verify.
+
+An existing record is left as it is, so a repeated revocation succeeds without rewriting who
+revoked first and why. Like the reference server, which refuses a duplicate, the signed path
+never overwrites one, except a record in the same scope that would lapse before the capability
+expires. The lookup and the write are two steps, so of two concurrent first revocations the
+later one is kept.
 
 A signed request binds the capability id. It does not bind the copy presented with it, and
 it does not name a verifier: `invocationTarget` is signed but only compared with the request
@@ -455,9 +547,34 @@ The store key is `RevocationScope.KeyFor(id)`, a SHA-256 over the RFC 8785 form 
 and the scope's text, so no bare id is ever a key and collation cannot merge records.
 Stores implement `UpsertAsync`, a batched `GetAsync(keys)` and `DeleteAsync(key)`.
 `RevocationService` refuses a returned record whose key it did not request or whose stored
-id and scope disagree with its key, reads each record back after writing it, and evicts
-expired records by exact key, so a store that drops or rewrites the scope fails
-verification closed instead of widening a revocation. Revocation is looked up after a
+id and scope disagree with its key, so a store that drops or rewrites the scope fails
+verification closed instead of widening a revocation.
+
+It reads each record back after writing it, and the write counts only if the store returns that id and
+scope with a record that lasts as long (#195). A record under the key need not be the one just written: the
+write may have been lost over a lapsed one, or a concurrent write that lapses earlier may have replaced it. One
+that comes after the read-back is not noticed. A permanent write needs a permanent record back. For a dated
+one, a second of rounding is allowed, since many stores keep fewer digits than `DateTime`. Whether a record covers a capability is decided without that
+allowance: it has to last until the capability's `expires` exactly. A capability whose `expires` is missing or
+cannot be read (#185) counts as one that never expires, so only a record without a date covers it.
+
+A comparison of `DateTime` values ignores their `Kind`, so the service converts the date of a record to UTC
+before it stores it, and compares the date of a returned one in UTC. Local time is converted, and a
+date without a kind is UTC. A store is therefore always given UTC. `GetRevocationAsync` returns the record as the
+store returned it.
+
+A signed revocation that finds a record which lasts writes nothing, so that the first record stays. A
+verifier that takes revocations therefore has to read the latest state and not a replica.
+
+Checking a capability never deletes a revocation record (#195). A record past its `ExpiresAt` is
+ignored, and removing it is up to the store. Until 7.0.0 a check deleted it by key after reading it, so a
+revocation that replaced the record in between was deleted too, after its signer was told
+`true`. A store therefore removes lapsed records in one step that looks at the record it removes:
+the in-memory store does so on one write in 100, and the demo's SQLite store with a single `DELETE`
+from a background service. The library no longer calls `DeleteAsync`; it stays in the interface for
+the application. Verification only reads, so it also works on a read-only replica.
+
+Revocation is looked up after a
 link's proof verifies, once per chain, where the JS stack runs `inspectCapabilityChain`;
 the standalone proof path evaluates each leaf proof as its own candidate (link first, then
 its ancestry), reaches every ancestor through the nested embedded parents, and verifies

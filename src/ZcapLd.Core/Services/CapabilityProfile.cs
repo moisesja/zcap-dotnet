@@ -34,8 +34,9 @@ internal static class CapabilityProfile
         "An object nested in a capability may not carry that capability's own id: it can hold signed terms, such as " +
         "allowedAction or expires, that the verifier does not read.";
     internal const string NestedAuthorityMessage =
-        "allowedAction, invocationTarget and parentCapability may not appear in an object nested in a capability or " +
-        "proof member: there they can hide a signed restriction or describe a second capability.";
+        "allowedAction, invocationTarget, parentCapability and capabilityChain may not appear in an object nested in a " +
+        "capability or proof member: there they can hide a signed restriction or a co-signer's proof, or describe a " +
+        "second capability.";
     internal const string OwnIdMentionMessage =
         "A new capability may not name its own id in an extension member: a holder could move signed terms, such as " +
         "allowedAction, under that reference.";
@@ -56,10 +57,12 @@ internal static class CapabilityProfile
 
     // Terms with no use outside a capability or its proof. controller and expires are absent on purpose:
     // a verification-method object may carry a controller, and the id rule already keeps both from being
-    // hidden from their own capability.
+    // hidden from their own capability. capabilityChain marks a delegation proof: where a signed proof member
+    // names the capability embedded in that proof, a holder can move one of that capability's proofs into an
+    // object there, and the model no longer sees the co-signer (#195).
     private static readonly HashSet<string> AuthorityTerms = new(StringComparer.Ordinal)
     {
-        "allowedAction", "invocationTarget", "parentCapability"
+        "allowedAction", "invocationTarget", "parentCapability", "capabilityChain"
     };
 
     internal static bool IsSupportedProof(Proof? proof, CaveatTypeRegistry? caveats = null)
@@ -130,7 +133,7 @@ internal static class CapabilityProfile
                     (proof.AdditionalProperties == null ||
                      proof.AdditionalProperties.All(member => CheckProofMember(member.Key, member.Value, depth + 1))) &&
                     (proof.CapabilityChain == null || proof.CapabilityChain.All(entry => Check(entry, depth + 1, capabilityLevel: true))) &&
-                    Check(proof.Capability?.EmbeddedCapability, depth + 1, capabilityLevel: true) &&
+                    CheckProofCapability(proof, depth + 1) &&
                     // Last, once the scan has bounded the proof: DataProofs must be able to model it.
                     (LegacyProofCrypto.TryMapProof(proof, out _) || Fail(Malformed(ProofMemberTypeMessage))));
             }
@@ -169,7 +172,7 @@ internal static class CapabilityProfile
         }
 
         // A proof reached as JSON: an embedded ancestor's proof or proof array on the wire. As in a typed Proof
-        // (#159 review), capabilityChain entries and an embedded capability are capability-level. Every other
+        // (#159 review), capabilityChain entries and an invocation's capability are capability-level. Every other
         // member goes through CheckProofMember, which both forms share.
         bool CheckRawProofs(JsonElement value, int depth)
         {
@@ -192,7 +195,9 @@ internal static class CapabilityProfile
                 }
                 else if (member.Name == "capability" && member.Value.ValueKind == JsonValueKind.Object)
                 {
-                    if (!Check(member.Value, depth + 1, capabilityLevel: true)) return false;
+                    var purpose = value.TryGetProperty("proofPurpose", out var text) && text.ValueKind == JsonValueKind.String
+                        ? text.GetString() : null;
+                    if (!Check(member.Value, depth + 1, capabilityLevel: EmbedsCapability(purpose))) return false;
                 }
                 else if (!CheckProofMember(member.Name, member.Value, depth))
                 {
@@ -202,6 +207,17 @@ internal static class CapabilityProfile
 
             return true;
         }
+
+        // Only an invocation embeds a capability here. On a delegation proof the member is one more place to move a
+        // co-signer's proof to, so an object there is scanned like any other nested one (#195).
+        static bool EmbedsCapability(string? proofPurpose)
+            => proofPurpose is Proof.CapabilityInvocationPurpose or Proof.CapabilityRevocationPurpose;
+
+        bool CheckProofCapability(Proof proof, int depth)
+            => proof.Capability?.EmbeddedCapability is not { } embedded ||
+               (EmbedsCapability(proof.ProofPurpose)
+                   ? Check(embedded, depth, capabilityLevel: true)
+                   : Check(JsonSerializer.SerializeToElement(embedded, ZcapJsonOptions.TypeInfo<Capability>()), depth));
 
         // One proof member, for a typed proof's extensions and for a proof on the wire, so that these rules cannot
         // differ between the two forms (#175 review). A proof carries no @context of its own: it is canonicalized

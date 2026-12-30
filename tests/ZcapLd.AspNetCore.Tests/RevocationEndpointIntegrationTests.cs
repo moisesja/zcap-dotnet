@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -122,6 +123,77 @@ public sealed class RevocationEndpointIntegrationTests
         // Recorded under the delegator that signed the delegation (the root controller), never unscoped (#158).
         (await IsRevokedAsync(Host.TestServer, delegated.Id, RevocationScope.Delegated(rootDid))).Should().BeTrue();
         (await IsRevokedAsync(Host.TestServer, delegated.Id, RevocationScope.Unscoped)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Post_CoSignerThatCannotBeChecked_Returns403_AndTheRetryAndARepeatReturn200()
+    {
+        var keys = new FaultingKeyResolver<DidKeyResolver>(new DidKeyResolver());
+        var client = new Client();
+        var (alice, bob) = (client.Did.GenerateDidKey(), client.Did.GenerateDidKey());
+        var root = await client.Capabilities.CreateRootCapabilityAsync(
+            new[] { alice, bob }, $"https://example.com/co-signed/{Guid.NewGuid()}");
+        _factory.RootResolver.Register(root);
+        await using var host = _factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.RemoveAll<IDidResolver>();
+            services.AddSingleton<IDidResolver>(keys);
+        }));
+        var http = host.CreateClient();
+        var grant = await client.Capabilities.DelegateCapabilityAsync(
+            root, client.Did.GenerateDidKey(), new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var bobProof = await client.Signing.SignCapabilityAsync(
+            grant, bob, Proof.CapabilityDelegationPurpose, new object[] { root.Id });
+        grant.Proof = ProofSet.FromValues([grant.Proof!.Primary, bobProof]);
+        var request = await client.Signing.SignRevocationAsync(grant.Id, alice, grant.InvocationTarget);
+        keys.Fail(bob, new HttpRequestException("host unreachable"));
+
+        // The status is all a client sees: 403 although Alice's scope is recorded, so it knows to go on (#195).
+        (await PostRevocationAsync(http, grant.Id, grant, request)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await RevokedAsync(alice), await RevokedAsync(bob)).Should().Be((true, false));
+
+        keys.Failures.Clear();
+        (await PostRevocationAsync(http, grant.Id, grant, request)).StatusCode.Should().Be(HttpStatusCode.OK, "the same request completes");
+        (await RevokedAsync(alice), await RevokedAsync(bob)).Should().Be((true, true));
+
+        var again = await client.Signing.SignRevocationAsync(grant.Id, bob, grant.InvocationTarget);
+        (await PostRevocationAsync(http, grant.Id, grant, again)).StatusCode.Should().Be(HttpStatusCode.OK, "it is revoked");
+        (await PostRevocationAsync(http, grant.Id, grant, again)).StatusCode.Should().Be(HttpStatusCode.Forbidden, "a replay");
+
+        Task<bool> RevokedAsync(string delegator) => host.Services.GetRequiredService<IRevocationService>()
+            .IsRevokedAsync(grant.Id, RevocationScope.Delegated(delegator));
+    }
+
+    // A holder adds a proof that never verifies, on a parent that repeats its own proof in another spelling. The copy
+    // still verifies, so its genuine chain has to be recorded (#195).
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Post_ManyRespelledCopiesInAJunkProof_StillRevokesTheGenuineChain(bool junkFirst)
+    {
+        var client = new Client();
+        var (owner, alice, holder) = (client.Did.GenerateDidKey(), client.Did.GenerateDidKey(), client.Did.GenerateDidKey());
+        var root = await client.Capabilities.CreateRootCapabilityAsync(owner, $"https://example.com/respelled/{Guid.NewGuid()}");
+        _factory.RootResolver.Register(root);
+        var http = _factory.CreateClient();
+        var parent = await client.Capabilities.DelegateCapabilityAsync(root, alice, new[] { "read" }, DateTime.UtcNow.AddDays(2), owner);
+        var grant = await client.Capabilities.DelegateCapabilityAsync(parent, holder, new[] { "read" }, DateTime.UtcNow.AddDays(1), alice);
+        var json = JsonSerializer.SerializeToNode(grant, ZcapJsonOptions.Default)!;
+        var genuine = json["proof"]!.DeepClone();
+        var junk = genuine.DeepClone();
+        junk["verificationMethod"] = await client.Did.GetVerificationMethodAsync(holder);
+        var embedded = junk["capabilityChain"]!.AsArray()[^1]!;
+        var respelled = embedded["proof"]!.DeepClone();
+        respelled["proofPurpose"] = "https://w3id.org/security#capabilityDelegationMethod";
+        embedded["proof"] = new JsonArray([embedded["proof"]!.DeepClone(), .. Enumerable.Range(0, 40).Select(_ => respelled.DeepClone())]);
+        json["proof"] = junkFirst ? new JsonArray(junk, genuine) : new JsonArray(genuine, junk);
+        var presented = json.Deserialize<Capability>(ZcapJsonOptions.Default)!;
+
+        var request = await client.Signing.SignRevocationAsync(grant.Id, owner, grant.InvocationTarget);
+        (await PostRevocationAsync(http, grant.Id, presented, request)).StatusCode.Should().Be(HttpStatusCode.Forbidden, "the junk was not covered");
+        (await IsRevokedAsync(Host.TestServer, grant.Id, RevocationScope.Delegated(alice))).Should().BeTrue();
+
+        (await PostRevocationAsync(http, grant.Id, grant, request)).StatusCode.Should().Be(HttpStatusCode.OK, "the same request with the genuine copy");
     }
 
     [Fact]

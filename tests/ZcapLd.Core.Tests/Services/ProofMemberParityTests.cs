@@ -75,6 +75,7 @@ public class ProofMemberParityTests
         { "revocationReason", """{"allowedAction":"read"}""", CapabilityProfile.NestedAuthorityMessage },
         { "delegator", """{"invocationTarget":"https://example.com/x"}""", CapabilityProfile.NestedAuthorityMessage },
         { "delegator", """{"revocationMetadata":{"parentCapability":"urn:example:parent"}}""", CapabilityProfile.NestedAuthorityMessage },
+        { "delegator", """{"id":"urn:example:parent","proof":{"capabilityChain":["urn:example:root"]}}""", CapabilityProfile.NestedAuthorityMessage },
         { "@context", "null", CapabilityProfile.ProofContextMessage },
         { "@context", "\"https://w3id.org/zcap/v1\"", CapabilityProfile.ProofContextMessage },
         { "caveat", "[]", CapabilityProfile.RejectionMessage },
