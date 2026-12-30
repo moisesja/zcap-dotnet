@@ -99,10 +99,14 @@ their reason at `Debug`, because any client can cause them.
 
   **Do not copy the scope of that record from the log.** Take the capability as it was issued, find the proof
   of the delegator that the Warning names, and use `RevocationScope.ForDelegationProof(<that proof>)`. A record
-  for any other text has another key and revokes nothing. The Warning cuts a name after 4,096 characters and then ends it
-  in `… (shortened)`. Check the delegator before you write the record: it has to be one that you know as a controller of
-  the parent. If the capability as issued has no proof by it, a holder has added the proof. Then drop the proof
-  instead.
+  for any other text has another key and does not stop that proof. A name in the Warning that ends in `… (shortened)` was
+  cut after 4,096 characters.
+
+  Check the delegator before you write the record: is it one that you know as a controller of the parent? If the capability
+  as issued has no proof by it, the proof is not necessarily junk, because a controller of the parent can sign the same
+  capability later. Then take the scope from the proof in the copy that you have. If in doubt, write the record. It
+  stops only links with this id that this delegator signed. Drop the proof only if a genuine one by that delegator may
+  stay usable.
 - **A co-signer's proof is written in a form the verifier does not read**, or a signature above it does not
   verify. The same Warning names that delegator, with the refusal as its cause. In the first case the capability was
   altered after it was signed: revoke the copy as it was issued. If the signer is unknown to you, or the copy as issued
@@ -211,7 +215,8 @@ public sealed class RevocationApplicationService
 ```
 
 `ExpiresAt` says when the record lapses; without it, it never does. `RevokeAsync` accepts any `DateTime.Kind`: local
-time is converted to UTC, and a date without a kind is taken as UTC.
+time is converted to UTC, and a date without a kind is taken as UTC. A store may round it by up to a second, so leave it
+out to stop a capability for good.
 
 A record is keyed by `RevocationRecord.Key`, an opaque digest of the id and its scope. Two records for
 one id in different scopes are distinct; a lookup in a scope also sees the id's unscoped record.
@@ -267,7 +272,8 @@ Implement `IRevocationStore` and register it. The contract (#158):
 - `DeleteAsync(key)` removes one row. The library does not call it. It is for your own tools, for example to take back a
   revocation that was made by mistake. The capability can verify again afterwards.
 - Checking a capability only reads, so a verifier that takes no revocations can use a read-only replica. Mind its lag:
-  a revocation counts there once it has been replicated.
+  a revocation counts there once it has been replicated. A verifier that takes revocations has to see the latest state,
+  also what others wrote and deleted. A record that it finds counts as the revocation, and nothing is written.
 - Upgrading from 5.x: migrate each bare-id row to a record with `Scope = RevocationScope.Unscoped`
   and `Key = RevocationScope.Unscoped.KeyFor(capabilityId)`. Unscoped records apply to their id on
   every chain, so recorded revocations keep working; new signed revocations are always scoped.
@@ -317,7 +323,8 @@ Implement `IRevocationStore` as a composite:
 
 - Read-through cache for `GetAsync`, keyed by record key
 - Durable write-through in `UpsertAsync` (the service reads the key back immediately, so the
-  cache must not serve a stale miss for a key just written)
+  cache must not serve a stale miss for a key just written). Write the durable store first and let its errors through:
+  the cache answers the read-back, so nothing else notices that the durable write was lost
 - Cleanup of lapsed records in the durable store, as in Strategy B; a cache entry must not outlive a write to its key
 
 ## 4. Revocation across verifier instances

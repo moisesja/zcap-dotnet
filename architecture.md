@@ -550,14 +550,18 @@ verification closed instead of widening a revocation.
 
 It reads each record back after writing it, and the write counts only if the store returns that id and
 scope with a record that lasts as long (#195). A record under the key need not be the one just written: the
-write may have been lost over a lapsed one, or a concurrent write that lapses earlier may have replaced it. A
-permanent write needs a permanent record back. For a dated one, a second of rounding is allowed, since many
-stores keep fewer digits than `DateTime`. Whether a record covers a capability is decided without that
+write may have been lost over a lapsed one, or a concurrent write that lapses earlier may have replaced it. One
+that comes after the read-back is not noticed. A permanent write needs a permanent record back. For a dated
+one, a second of rounding is allowed, since many stores keep fewer digits than `DateTime`. Whether a record covers a capability is decided without that
 allowance: it has to last until the capability's `expires` exactly.
 
 A comparison of `DateTime` values ignores their `Kind`, so the service converts the date of a record to UTC
-before it stores it, and again when a store returns it. Local time is converted, and a date without a
-kind is UTC. A store is therefore always given UTC.
+before it stores it, and compares the date of a returned one in UTC. Local time is converted, and a
+date without a kind is UTC. A store is therefore always given UTC. `GetRevocationAsync` returns the record as the
+store returned it.
+
+A signed revocation that finds a record which lasts writes nothing, so that the first record stays. A
+verifier that takes revocations therefore has to read the latest state and not a replica.
 
 Checking a capability never deletes a revocation record (#195). A record past its `ExpiresAt` is
 ignored, and removing it is up to the store. Until 7.0.0 a check deleted it by key after reading it, so a

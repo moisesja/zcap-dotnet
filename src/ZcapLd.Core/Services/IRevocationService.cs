@@ -13,7 +13,7 @@ public interface IRevocationService
     /// <see cref="IVerificationService.RevokeCapabilityAsync(Capability, Invocation)"/> instead.
     /// </summary>
     /// <exception cref="InvalidOperationException">The record did not take effect: afterwards the store does not
-    /// return one with this id and scope that lasts as long as asked. The call can be repeated.</exception>
+    /// return one with this id and scope that lasts as long as asked, to within a second. The call can be repeated.</exception>
     Task<RevocationRecord> RevokeAsync(RevocationRequest request, CancellationToken cancellationToken = default);
 
     /// <summary>

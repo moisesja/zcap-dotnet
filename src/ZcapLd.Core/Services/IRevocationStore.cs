@@ -18,8 +18,13 @@ namespace ZcapLd.Core.Services;
 /// <para>
 /// The store must be read-your-writes for the writer. The service reads a record back immediately after
 /// <see cref="UpsertAsync"/>, and the revocation fails unless the store returns that id and scope with a record that
-/// lasts as long as the one written (#195). An eventually consistent backend, a lost write and a concurrent write of a
-/// record that lapses earlier all fail it. The request can be retried; its nonce is not consumed.
+/// lasts as long as the one written (#195). An eventually consistent backend, a lost write and a record that lapses
+/// earlier and replaces this one before it is read back all fail it. The request can be retried; its nonce is not consumed.
+/// Such a record that is written later shortens the revocation.
+/// </para>
+/// <para>
+/// A verifier that takes revocations also has to see what others wrote and deleted, so do not give it a replica. A record
+/// that it finds counts as the revocation, and nothing is written.
 /// </para>
 /// <para>
 /// Dates are written in UTC and may come back with any <see cref="DateTime.Kind"/>; one that is unspecified is taken as

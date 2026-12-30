@@ -209,7 +209,8 @@ delegating from a delegated capability that has none.
   last as long as the one written: for good if that has no `ExpiresAt`, else until that date or longer. Otherwise
   `RevokeAsync` throws `InvalidOperationException`, and a signed revocation returns false and can be retried.
   - **Custom stores:** `UpsertAsync` has to replace an existing record, lapsed or not, and a record without `ExpiresAt`
-    has to come back without one. A date may be rounded by up to a second.
+    has to come back without one. A date may be rounded by up to a second. A verifier that takes revocations has to read
+    the latest state, not a replica: it writes nothing if it finds a record that lasts.
 - **The end date of a revocation record means the same in every time zone (#195).** `IRevocationService.RevokeAsync`
   took `RevocationRequest.ExpiresAt` as it came and compared it with UTC. At UTC-5, a record written with
   `DateTime.Now.AddHours(2)` had already lapsed, and the capability still verified; east of UTC a record lasted too

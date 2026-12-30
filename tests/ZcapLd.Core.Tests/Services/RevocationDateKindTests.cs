@@ -89,6 +89,9 @@ public class RevocationDateKindTests
             (await service.IsRevokedAsync(id, RevocationScope.Root)).Should().Be(minutes > 0);
         }
 
+        await service.RevokeAsync(Request("urn:uuid:end-of-time", RevocationScope.Unscoped, DateTime.MaxValue));
+        (await service.IsRevokedAsync("urn:uuid:end-of-time", RevocationScope.Root)).Should().BeTrue();
+
         var shortening = new RevocationService(new RevocationServiceTests.AnswersWithStore { Change = date => As(kind, date.AddMinutes(-1)) });
         await FluentActions.Awaiting(() => shortening.RevokeAsync(Request("urn:uuid:shortened", RevocationScope.Unscoped, DateTime.UtcNow.AddDays(1))))
             .Should().ThrowAsync<InvalidOperationException>("the record that reads back lapses a minute early");

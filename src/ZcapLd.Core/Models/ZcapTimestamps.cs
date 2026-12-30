@@ -41,10 +41,12 @@ public static partial class ZcapTimestamps
 
     /// <summary>
     /// The same instant with <see cref="DateTimeKind.Utc"/>, which comparisons of <see cref="DateTime"/> ignore. A
-    /// value without a kind is taken as UTC, as every date on a revocation record is.
+    /// value without a kind is taken as UTC, as every date on a revocation record is. <see cref="DateTime.MaxValue"/>
+    /// stays as it is: east of UTC, a conversion to local time stops there, and the way back would end hours earlier.
     /// </summary>
     internal static DateTime AsUtc(DateTime value)
-        => value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime();
+        => value.Kind == DateTimeKind.Unspecified || value == DateTime.MaxValue
+            ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime();
 
     /// <summary>
     /// Same as <see cref="Format"/> but returns null when the input is null.

@@ -231,8 +231,9 @@ public interface IVerificationService
     /// a proof past its own <c>expires</c>, which a verifier with a slower clock would still accept. One
     /// Warning names the delegators left out, and the same request can be retried while it is fresh. If the
     /// outage lasts, an operator can write the missing record (<see cref="IRevocationService.RevokeAsync"/>);
-    /// the next request then returns true. Take its scope from that delegator's proof in the capability as it was issued
-    /// (<see cref="RevocationScope.ForDelegationProof(Proof)"/>), not from the Warning, which may shorten a name. A proof by a signer
+    /// the next request then returns true. Take its scope from that delegator's proof
+    /// (<see cref="RevocationScope.ForDelegationProof(Proof)"/>), in the capability as it was issued if it has one, and
+    /// not from the Warning, which may shorten a name. A proof by a signer
     /// that the parent does not list can never verify, so it does not hold the answer back and its key is not
     /// looked up. That is the resolvers' answer at the time of the call. If one of the parent's controllers, or
     /// something above the parent, cannot be looked up, the proof's signature decides. A proof whose chain is

@@ -16,8 +16,11 @@ internal sealed class LocalTimeZone : IDisposable
     public LocalTimeZone(string id, int hoursFromUtcInWinter)
     {
         Set(id);
-        if (!OperatingSystem.IsWindows())
-            Assert.Equal(TimeSpan.FromHours(hoursFromUtcInWinter), TimeZoneInfo.Local.BaseUtcOffset);
+        var actual = TimeZoneInfo.Local.BaseUtcOffset;
+        if (OperatingSystem.IsWindows() || actual == TimeSpan.FromHours(hoursFromUtcInWinter))
+            return;
+        Dispose();
+        Assert.Fail($"The time zone '{id}' was not applied: the local zone is {actual} from UTC.");
     }
 
     public void Dispose() => Set(_before);

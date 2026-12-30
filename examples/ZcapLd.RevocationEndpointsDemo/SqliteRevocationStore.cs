@@ -163,9 +163,14 @@ public sealed class SqliteRevocationStore : IRevocationStore
 
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
-        command.Parameters.AddWithValue("$cutoff", cutoff.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$cutoff", UtcText(cutoff));
         return await command.ExecuteNonQueryAsync(cancellationToken);
     }
+
+    // As in the library, a date without a kind is UTC. ToUniversalTime alone would take it as local time.
+    private static string UtcText(DateTime value)
+        => (value.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(value, DateTimeKind.Utc) : value.ToUniversalTime())
+            .ToString("O", CultureInfo.InvariantCulture);
 
     private static void AddRecordParameters(SqliteCommand command, RevocationRecord record)
     {
@@ -174,12 +179,10 @@ public sealed class SqliteRevocationStore : IRevocationStore
         command.Parameters.AddWithValue("$scope", record.Scope.ToString());
         command.Parameters.AddWithValue("$rootCapabilityId", (object?)record.RootCapabilityId ?? DBNull.Value);
         command.Parameters.AddWithValue("$revokedBy", record.RevokedBy);
-        command.Parameters.AddWithValue("$revokedAt", record.RevokedAt.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture));
+        command.Parameters.AddWithValue("$revokedAt", UtcText(record.RevokedAt));
         command.Parameters.AddWithValue(
             "$expiresAt",
-            record.ExpiresAt.HasValue
-                ? record.ExpiresAt.Value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
-                : DBNull.Value);
+            record.ExpiresAt is { } expiresAt ? UtcText(expiresAt) : DBNull.Value);
         command.Parameters.AddWithValue("$reason", (object?)record.Reason ?? DBNull.Value);
         command.Parameters.AddWithValue(
             "$metadataJson",

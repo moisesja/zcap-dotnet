@@ -29,9 +29,10 @@ public sealed class RevocationRequest
     public string RevokedBy { get; set; } = string.Empty;
 
     /// <summary>
-    /// When the revocation lapses, or null if it never does. Local time is converted to UTC, and a value of
-    /// unspecified <see cref="DateTime.Kind"/> is taken as UTC. The new record replaces one in the same scope, also one
-    /// that lasts longer.
+    /// When the revocation lapses, or null if it never does. Leave it null to stop a capability for good: a store may
+    /// round the date, so the record can lapse up to a second early. Local time is converted to UTC, and a value of
+    /// unspecified <see cref="DateTime.Kind"/> is taken as UTC, not as local time like the expiry of a new
+    /// capability. The new record replaces one in the same scope, also one that lasts longer.
     /// </summary>
     public DateTime? ExpiresAt { get; set; }
 
