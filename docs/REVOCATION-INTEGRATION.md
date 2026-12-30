@@ -127,8 +127,10 @@ their reason at `Debug`, because any client can cause them.
   before any key is resolved, and nothing is recorded. An operator record (`IRevocationService.RevokeAsync`) does not
   inspect the capability, so use one. A co-signed capability can be over the limit with all its proofs and within it
   with some of them. Verification then refuses the whole, but accepts a copy with fewer proofs. So send it in parts,
-  each with some of the proofs, until each proof was in one that returned `true`. Or write one permanent
-  `RevocationScope.Unscoped` record, which covers all of them but revokes the id on every chain.
+  each with some of the proofs, until each proof was in one that returned `true`. **Sign a new request, with its own
+  `id`, for each part.** With a request that has already returned `true`, the next part is recorded, but the answer is
+  `false`. Or write one permanent `RevocationScope.Unscoped` record, which covers all of them but revokes the id on
+  every chain.
 - **The signer has no authority over one of the chains.** Its delegator, or a controller further up,
   has to revoke it. That delegator can be the holder, who can add a proof on a chain of their own under any
   root that you trust. What the signer may revoke is recorded then too, and the copy without that proof returns
@@ -140,8 +142,8 @@ their reason at `Debug`, because any client can cause them.
 - **More than 16 chains.** The Warning says so and names up to 16 delegators that are not recorded, starting with
   those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
-  parts, each with some of the proofs. If a delegator in the Warning has to be revoked and cannot be, write a record
-  for it, after the checks above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
+  parts, each with some of the proofs and a new request. If a delegator in the Warning has to be revoked and cannot
+  be, write a record for it, after the checks above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
   Delegators that do have a record are not limited: each costs one read of the store, or two if its record lapses
   before the capability does. Only the size of the request bounds their number, and the endpoint reads at most 1 MB.
   One permanent `RevocationScope.Unscoped` record answers for
@@ -422,8 +424,10 @@ is signed and must match the request body, but it is not compared with the capab
 verifier. Revocation requests signed by 5.x do not verify under 6.0, and vice versa.
 
 Since 7.0.0, `metadata` counts towards the verifier's inspection limits. A request with more than about
-65,500 entries cannot be signed, and `RevokeCapabilityAsync` returns `false` for it. Its entries do not count towards
-the work limit on canonicalization, because it is one JSON literal. The capability in the request does.
+65,500 entries cannot be signed, and `RevokeCapabilityAsync` returns `false` for it. Its entries and bytes also count
+towards the work limit on canonicalization, but at a low rate and without the extra charge for values in an array,
+because the metadata is one JSON literal. On its own it reaches that limit at more than 7 MB. The capability in the
+request has a budget of its own.
 
 ### Security note — a signed request binds the id, not the copy (6.0.0)
 

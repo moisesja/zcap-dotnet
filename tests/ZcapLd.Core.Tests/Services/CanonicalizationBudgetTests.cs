@@ -437,12 +437,21 @@ public class CanonicalizationBudgetTests
     [Fact]
     public async Task RevocationMetadata_IsALiteral_AndKeepsItsOwnLimits()
     {
-        // Under the revocation context the metadata is one JSON literal, so its values cost no array work.
+        // Under the revocation context the metadata is one JSON literal. Its values and bytes are charged, at a low
+        // rate and without the charge for values in an array.
         var capability = await DelegateAsync(["read"]);
         var metadata = Enumerable.Range(0, 30_000).ToDictionary(i => $"k{i}", i => $"value {i}");
 
         var request = await _signing.SignRevocationAsync(capability.Id, _owner, Target, "reason", metadata);
         (await Verifier().RevokeCapabilityAsync(capability, request)).Should().BeTrue();
+
+        request.Proof!.AdditionalProperties![Proof.RevocationMetadataField] = Metadata(7_000_000);
+        CapabilityProfile.GetProofRejectionReason(request.Proof).Should().BeNull();
+        request.Proof.AdditionalProperties[Proof.RevocationMetadataField] = Metadata(8_400_000);
+        CapabilityProfile.GetProofRejectionReason(request.Proof).Should().Be(CanonicalizationBudget.LimitMessage);
+
+        static JsonElement Metadata(int length)
+            => JsonSerializer.SerializeToElement(new Dictionary<string, string> { ["k"] = new('x', length) });
     }
 
     [Fact]

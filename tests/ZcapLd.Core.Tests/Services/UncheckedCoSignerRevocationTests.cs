@@ -1537,6 +1537,30 @@ public class UncheckedCoSignerRevocationTests
     [InlineData(true, true)]
     public async Task RequestThatEndsDuringASearch_RecordsNothing(bool inTheSecondSearch, bool byItsOwnExpires)
     {
+    [Fact(DisplayName = "A capability over the work limit can be revoked in parts, with a new request for each part")]
+    public async Task OverTheWorkLimit_InParts_NeedsANewRequestForEachPart()
+    {
+        var (alice, bob, holder) = (_dids.GenerateDidKey(), _dids.GenerateDidKey(), _dids.GenerateDidKey());
+        var root = await RootAsync(alice, bob);
+        var actions = Enumerable.Range(0, 900).Select(i => $"a{i}").ToArray();
+        var capability = await _caps.DelegateCapabilityAsync(root, holder, actions, DateTime.UtcNow.AddDays(1), alice);
+        var leaf = new Leaf(capability, alice, bob, holder, capability.Proof!.Primary, await SignAsync(capability, bob, [root.Id]));
+        CapabilityProfile.GetRejectionReason(leaf.Both()).Should().Be(CanonicalizationBudget.LimitMessage, "control");
+        var request = await RequestAsync(capability, alice);
+
+        (await _verifier.RevokeCapabilityAsync(leaf.Both(), request)).Should().BeFalse("it is over the limit");
+        _nonces.Writes.Should().Be(0, "a refused request stays usable");
+        (await _verifier.RevokeCapabilityAsync(leaf.AliceOnly, request)).Should().BeTrue();
+        (await RecordAsync(capability, bob)).Should().BeNull();
+
+        (await _verifier.RevokeCapabilityAsync(leaf.BobOnly, request)).Should().BeFalse("the first part used the request");
+        (await RecordAsync(capability, bob)).Should().NotBeNull("the answer is about the request, and the record is written before it");
+        (await RevokeAsync(leaf.BobOnly, alice)).Should().BeTrue("a new request for the second part");
+
+        (await OutcomeAsync(leaf.AliceOnly)).Should().Be(VerificationOutcome.Revoked);
+        (await OutcomeAsync(leaf.BobOnly)).Should().Be(VerificationOutcome.Revoked);
+    }
+
         var leaf = await CoSignedAsync();
         if (inTheSecondSearch)
             await ExpireAsync(leaf.Capability, leaf.Bob, leaf.BobProof); // the first search does not look its key up

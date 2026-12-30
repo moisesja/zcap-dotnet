@@ -261,7 +261,7 @@ internal static class CapabilityProfile
                  (name != Proof.ExpiresField || value.ValueKind == JsonValueKind.String || Fail(Malformed(ProofMemberTypeMessage))),
         };
 
-        // A JSON literal: only the inspection limits apply.
+        // A JSON literal: of the rules of this scan, only the inspection limits apply. The work limit charges it too.
         bool CheckLiteral(JsonElement value, int depth)
         {
             if (--remaining < 0 || depth > MaxInspectionDepth)
