@@ -124,10 +124,15 @@ public class CapabilityService : ICapabilityService
         if (parentCapability.Expires is not null && parentCapability.ExpiresAt is null)
             throw new CapabilityValidationException(
                 $"The parent capability's expires {ZcapTimestamps.RequirementMessage}.");
-        // Every verifier path refuses a delegation without a date, and a root has none to inherit (#185).
-        if (expires is null && parentCapability.Expires is null)
+        // Every verifier path refuses a chain with an undated delegation in it (#185). A date on the child helps
+        // under a root, which never has one, but not under a delegated parent that lacks its own.
+        if (parentCapability.Expires is null && IsDelegated(parentCapability))
             throw new CapabilityValidationException(
-                "A delegated capability must expire, and the parent capability has no expires to inherit. Pass expires.");
+                "The parent capability is delegated but has no expires, so a delegation from it cannot verify. " +
+                "Reissue the parent with an expires.");
+        if (parentCapability.Expires is null && expires is null)
+            throw new CapabilityValidationException(
+                "A delegated capability must expire, and a root capability has no expires to inherit. Pass expires.");
         var caveatEntries = CaveatJsonEncoder.Outside(() => BuildCaveats(parentCapability, caveats));
         if (!InvocationTargetPolicy.IsValid(target, parentCapability.InvocationTarget, allowAttenuation: true))
             throw new ArgumentException("Delegated target must match or narrow the parent target.", nameof(invocationTarget));
@@ -382,6 +387,10 @@ public class CapabilityService : ICapabilityService
             return Task.FromResult(false);
         }
     }
+
+    /// <summary>A root has no parent and no delegation proof, so either one marks a delegated capability.</summary>
+    private static bool IsDelegated(Capability capability)
+        => !string.IsNullOrEmpty(capability.ParentCapability) || capability.Proof?.FirstDelegationProof() is not null;
 
     /// <summary>
     /// Validates attenuation rules: delegated capability must be more restrictive than parent

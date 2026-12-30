@@ -333,27 +333,73 @@ public class StrictTimestampTests
     {
         var root = await RootAsync();
         var undatedParent = await DelegateAsync(root, _owner, _middle, expires: null);
+        var datedParent = await DelegateAsync(root, _owner, _middle, InOneDay());
         var keys = new CountingKeys(_did);
         var signing = new SigningService(keys, keys);
         var caps = new CapabilityService(signing);
+        DateTime? inAnHour = DateTime.UtcNow.AddHours(1);
 
-        foreach (var parent in new[] { root, undatedParent })
-            await FluentActions.Awaiting(() => caps.DelegateCapabilityAsync(parent, _holder, ["read"]))
-                .Should().ThrowAsync<CapabilityValidationException>().WithMessage("*no expires to inherit. Pass expires.");
+        await FluentActions.Awaiting(() => caps.DelegateCapabilityAsync(root, _holder, ["read"]))
+            .Should().ThrowAsync<CapabilityValidationException>().WithMessage("*root capability has no expires to inherit. Pass expires.");
+
+        // A date on the child does not make up for the parent's. A parentCapability or a delegation proof alone also
+        // shows that the parent is no root.
+        Capability Without(Action<Capability> remove)
+        {
+            var copy = CapabilityJson.Parse(CapabilityJson.Serialize(undatedParent));
+            remove(copy);
+            return copy;
+        }
+        foreach (var parent in new[]
+                 {
+                     undatedParent,
+                     Without(copy => copy.Proof = null),
+                     Without(copy => copy.ParentCapability = null),
+                     Without(copy => copy.ParentCapability = ""),
+                 })
+            foreach (var expires in new[] { null, inAnHour })
+                await FluentActions.Awaiting(() => caps.DelegateCapabilityAsync(parent, _holder, ["read"], expires))
+                    .Should().ThrowAsync<CapabilityValidationException>()
+                    .WithMessage("The parent capability is delegated but has no expires*Reissue the parent with an expires.");
         await FluentActions.Awaiting(() => signing.SignCapabilityAsync(
                 Unsigned(root, _holder, expires: null), _owner, Proof.CapabilityDelegationPurpose, [root.Id]))
             .Should().ThrowAsync<CapabilityValidationException>().WithMessage("A delegated capability needs an expires*");
         (keys.Lookups, keys.Signatures).Should().Be((0, 0), "the refusal comes before any key is resolved or used");
 
-        // Control: the same call with a date signs a capability that verifies.
-        var dated = await caps.DelegateCapabilityAsync(root, _holder, ["read"], DateTime.UtcNow.AddDays(1));
+        // Control: with the same date, a root and a dated parent each give a capability that verifies.
+        var dated = await caps.DelegateCapabilityAsync(root, _holder, ["read"], inAnHour);
         keys.Signatures.Should().Be(1);
         (await OutcomesAsync(dated, _holder)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
+        (await OutcomesAsync(await caps.DelegateCapabilityAsync(datedParent, _holder, ["read"], inAnHour), _holder))
+            .Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
+        root.ParentCapability = ""; // As the verifier reads it, a root still.
+        (await OutcomesAsync(await caps.DelegateCapabilityAsync(root, _holder, ["read"], inAnHour), _holder))
+            .Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
 
         // A child without a date of its own inherits that one as it was written.
         var child = await caps.DelegateCapabilityAsync(dated, _middle, ["read"]);
         child.Expires.Should().Be(dated.Expires);
         (await OutcomesAsync(child, _middle)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("23:59:59")]
+    public async Task Issuance_LeavesTheRestOfTheChainToTheVerifier(string? expires)
+    {
+        // The parent has one proof per copy of its own parent, and the first copy has no usable date. A child still
+        // verifies through the other, so issuance must not decide from one copy.
+        var root = await RootAsync();
+        var good = await DelegateAsync(root, _owner, _middle, InOneDay());
+        var bad = CapabilityJson.Parse(CapabilityJson.Serialize(good));
+        bad.Expires = expires;
+        bad.Proof = await SignDelegationAsync(bad, root, _owner, Now());
+        var parent = await DelegateAsync(good, _middle, _holder, ZcapTimestamps.Format(DateTime.UtcNow.AddHours(2)));
+        parent.Proof = ProofSet.FromValues([await SignDelegationAsync(parent, bad, _middle, Now()), parent.Proof!.Primary]);
+
+        var child = await _caps.DelegateCapabilityAsync(parent, _owner, ["read"], DateTime.UtcNow.AddHours(1));
+
+        (await OutcomesAsync(child, _owner)).Should().OnlyContain(entry => entry.Value == VerificationOutcome.Valid);
     }
 
     [Fact]

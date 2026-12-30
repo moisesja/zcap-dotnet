@@ -297,11 +297,20 @@ path, for each link. The check is in `VerifySingleDelegationProofAsync`, which e
 later comparisons skip a null date. It is not in `CapabilityProfile`, which also runs before a revocation and
 would make the capability impossible to revoke.
 
-Issuance follows the same rule. `DelegateCapabilityAsync` uses the `expires` it is given, or else the parent's
-string as written. If there is neither, or if the parent's cannot be read, it throws before it resolves a key.
-`SignCapabilityAsync` refuses a capability with a `parentCapability` whose `expires` is missing, and any
-capability whose `expires` cannot be read. Neither looks at the proofs' dates or further up the chain, so verify
-a parent from elsewhere before delegating from it.
+Issuance refuses such a capability before it resolves a key. `DelegateCapabilityAsync` uses the `expires` it is
+given, or else the parent's string as written. For a missing or unreadable date it throws in three cases:
+
+- The parent's `expires` cannot be read.
+- The parent is delegated and has no `expires`. A date on the child does not help, so the parent must be reissued.
+  A parent counts as delegated if it has a `parentCapability` or a delegation proof.
+- The parent is a root and no `expires` is given.
+
+`SignCapabilityAsync` refuses a capability with a `parentCapability` whose `expires` is missing, and any capability
+whose `expires` cannot be read. It does not look at the parent.
+
+Neither looks at the proofs' dates or further up the chain. A proof set can embed several copies of an ancestor, and
+one bad copy does not decide for the others, so only full verification gives the answer. Verify a parent from
+elsewhere before delegating from it.
 
 A proof may carry its own `expires`, which the signature covers and zcap never writes (#176). It is
 compared with the verifier's clock and without skew, as the capability's is, never with the
