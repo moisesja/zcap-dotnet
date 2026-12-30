@@ -197,11 +197,11 @@ public interface IVerificationService
     /// <b>True means that the capability is revoked and recorded, not that this request was used for the first
     /// time.</b> Do not take it as proof of first use, for example to count revocations or to start something that
     /// must happen once. Replay protection keys on the request's <c>id</c>; mint a fresh ID for each request. A
-    /// request that has returned <c>true</c> returns <c>false</c> when it is sent again, with one exception: it
-    /// returns <c>true</c> again if its own write or its nonce store call takes so long that the store has forgotten
-    /// the first use by then, which is at least a minute after the request's date stops being accepted. Storage
-    /// precedes nonce consumption so a failed store write can be retried. A false result from the subsequent replay
-    /// check does not roll back a completed write.
+    /// request that has returned <c>true</c> returns <c>false</c> when it is sent to this verifier again, or to one
+    /// that shares its nonce store, with one exception: it returns <c>true</c> again if its own write or its nonce
+    /// store call takes so long that the store has forgotten the first use by then, which is at least a minute after
+    /// the request's date stops being accepted. Storage precedes nonce consumption so a failed store write can be
+    /// retried. A false result from the subsequent replay check does not roll back a completed write.
     /// </para>
     /// <para>
     /// Authorization still requires a valid chain: a capability that is already expired or has a revoked

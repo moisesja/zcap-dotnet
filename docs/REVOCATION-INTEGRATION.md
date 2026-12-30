@@ -143,7 +143,8 @@ their reason at `Debug`, because any client can cause them.
   those that the parent lists as controllers, and says if there are more. A chain that
   verification finds in this copy is recorded all the same. Send the capability without the extra proofs, or in
   parts, each with some of the proofs and a new request. If a delegator in the Warning has to be revoked and cannot
-  be, write a record for it, after the checks above. Records are looked up one delegator at a time, and the search ends as soon as 17 are missing.
+  be, write a record for it, after the checks above. Records are looked up one delegator at a time, and the search ends
+  as soon as 17 are missing.
   Delegators that do have a record are not limited: each costs one read of the store, or two if its record lapses
   before the capability does. Only the size of the request bounds their number, and the endpoint reads at most 1 MB.
   One permanent `RevocationScope.Unscoped` record answers for
@@ -451,8 +452,9 @@ It never grants access. Binding the request to the copy is not planned
 #### `true` is not proof of first use
 
 `true`, and `200` from the endpoint, mean that the capability is revoked and recorded. They do not mean that this
-request was used for the first time. A request that has returned `true` returns `false` when it is sent again, with one
-exception: it returns `true` again if its own write or its nonce store call takes so long that the store has forgotten
-the first use by then, which is at least a minute after the request's date stops being accepted. The record is written
-before the nonce is used, and a slow store must not turn a recorded revocation into a failure. So do not count
-revocations by this answer, and do not let it start something that must happen only once.
+request was used for the first time. A request that has returned `true` returns `false` when it is sent to this verifier
+again, or to one that shares its nonce store, with one exception: it returns `true` again if its own write or its nonce
+store call takes so long that the store has forgotten the first use by then, which is at least a minute after the
+request's date stops being accepted. The record is written before the nonce is used, and a slow store must not turn a
+recorded revocation into a failure. So do not count revocations by this answer, and do not let it start something that
+must happen only once.
