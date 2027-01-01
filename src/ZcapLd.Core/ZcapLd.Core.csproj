@@ -68,7 +68,7 @@
     <PackageReference Include="DataProofsDotnet.Legacy" Version="3.0.0" />
     <!-- Multibase/multikey codecs and RFC 8785 JCS (caveat literal normalization). Pinned directly
          because zcap calls it, not only its dependencies. -->
-    <PackageReference Include="NetCid" Version="1.7.0" />
+    <PackageReference Include="NetCid" Version="1.8.0" />
     <!-- W3C DID Core and did:key method (DID resolution; crypto via NetCrypto). -->
     <PackageReference Include="NetDid.Core" Version="5.0.0" />
     <PackageReference Include="NetDid.Method.Key" Version="5.0.0" />
